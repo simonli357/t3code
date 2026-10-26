@@ -52,6 +52,34 @@ function makeProject(overrides: Partial<Project> = {}): Project {
 }
 
 describe("environment grouping", () => {
+  it("groups explicitly identified folders across all computers without merging matching titles", () => {
+    const projects = ["linux-a", "windows", "linux-b"].map((host, index) =>
+      makeProject({
+        id: ProjectId.make(`survey-${host}`),
+        environmentId: EnvironmentId.make(host),
+        title: "MapBuilder",
+        workspaceRoot: index === 1 ? "D:\\Projects\\mapbuilder" : `/home/${host}/mapbuilder`,
+        repositoryIdentity: {
+          canonicalKey: "project:robin/mapbuilder",
+          locator: { source: "project-config", projectKey: "robin/mapbuilder" },
+        },
+      }),
+    );
+    const unrelated = makeProject({ title: "MapBuilder", workspaceRoot: "/other/mapbuilder" });
+    const groups = buildSidebarProjectSnapshots({
+      projects: [...projects, unrelated],
+      settings: defaultGroupingSettings,
+      primaryEnvironmentId,
+      resolveEnvironmentLabel: () => null,
+    });
+    expect(groups).toHaveLength(2);
+    expect(new Set(projects.map((project) => deriveLogicalProjectKey(project)))).toEqual(
+      new Set(["project:robin/mapbuilder"]),
+    );
+    expect(deriveLogicalProjectKey(unrelated)).not.toBe("project:robin/mapbuilder");
+    expect(projectGroupsSpanEnvironments(groups)).toBe(true);
+  });
+
   it("groups matching repository identities across environments", () => {
     const primary = makeProject({ repositoryIdentity });
     const remote = makeProject({
