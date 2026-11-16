@@ -3,6 +3,7 @@ import * as DateTime from "effect/DateTime";
 import {
   defaultAllocationPolicy,
   ProjectId,
+  ProviderInstanceId,
   ThreadId,
   type AllocationInventory,
   type AllocationPolicy,
@@ -47,6 +48,17 @@ const computer = (
   projects: [{ id: ProjectId.make(`${id}-project`), title: "t3code" }],
   ...extra,
 });
+/** `count` sessions at work on a computer. */
+const working = (id: string, count: number): AllocationInventory["demand"] =>
+  Array.from({ length: count }, (_, index) => ({
+    environmentId: id,
+    threadId: ThreadId.make(`${id}-session-${index}`),
+    instanceId: ProviderInstanceId.make("claude"),
+    accountKey: null,
+    model: "model",
+    options: [],
+    state: "running" as const,
+  }));
 // The three computers of the report: a small busy one, a large idle one, and a large one whose
 // builds keep every CPU thread busy.
 const laptop = computer("laptop", 15, 7, 4, 8);
@@ -303,5 +315,100 @@ describe("placeWorker", () => {
     // A shorter settle time stops counting starts sooner.
     expect(rooms({ startSettleMinutes: 5 }, 10)[1]).toContain("minibox: 22 GiB room");
     expect(rooms({ startSettleMinutes: 30 }, 10)[1]).toContain("minibox: 16 GiB room");
+  });
+
+  it("replays the evening two workers were killed for memory, and never adds to that computer", () => {
+    const day = (clock: string) =>
+      `2026-11-${clock.startsWith("23") ? "14" : "15"}T${clock}:00.000Z`;
+    // Readings as `t3_recommend_computer` gave them: free GiB, idle threads, working sessions.
+    const readings = [
+      { from: "23:48", studio: [9.7, 0, 3], minibox: [2.5, 9.9, 0], laptop: [6.9, 12.8, 15] },
+      { from: "00:11", studio: [5.5, 0, 4], minibox: [6.8, 12.3, 0], laptop: [6.2, 11.7, 19] },
+      { from: "00:30", studio: [11.4, 0.5, 4], minibox: [8.3, 11.9, 1], laptop: [3.3, 9.2, 10] },
+    ] as const;
+    // The kernel killed a worker session on laptop at 00:28 and another at 00:49.
+    const kills = ["00:28", "00:49"].map(day);
+    const placed: PlacedStart[] = [];
+    const start = (clock: string) => {
+      const at = day(clock);
+      const reading = readings.findLast((r) => day(r.from) <= at)!;
+      const read = (id: "studio" | "minibox" | "laptop", totalGiB: number, threads: number) => {
+        const [free, idle, sessions] = reading[id];
+        return computer(id, totalGiB, free, idle, threads, {
+          observedAt: at,
+          demand: working(id, sessions),
+          lastMemoryKillAt: id === "laptop" ? (kills.findLast((kill) => kill <= at) ?? null) : null,
+        });
+      };
+      const placement = placeWorker({
+        at,
+        policy: defaultAllocationPolicy,
+        inventories: [read("studio", 31, 16), read("minibox", 31.7, 20), read("laptop", 15, 16)],
+        localEnvironmentId: "laptop",
+        project,
+        placed,
+      });
+      const best = placement.ranked[0]!;
+      placed.push({ environmentId: best.environmentId, threadId: `worker-${clock}`, at });
+      return { chosen: best.environmentId, placement };
+    };
+    // 23:48: laptop shows 6.9 GiB free, but 15 sessions work there. studio is slow, not full.
+    const first = start("23:48");
+    expect(first.chosen).toBe("studio");
+    expect(first.placement.lines).toEqual([
+      "studio: 9 GiB room (9.7 free of 31, less 0.25 GiB for each working session), 0 of 16 CPU threads idle, 3 sessions; no idle CPU",
+      "minibox: 2.5 GiB room (2.5 free of 31.7), 9.9 of 20 CPU threads idle, 0 sessions; under the 4 GiB minimum",
+      "laptop: 3.2 GiB room (6.9 free of 15, less 0.25 GiB for each working session), 12.8 of 16 CPU threads idle, 15 sessions; under the 4 GiB minimum",
+    ]);
+    expect(start("00:12").chosen).toBe("minibox");
+    // 00:20, the start that went to laptop: minibox just took a worker, laptop has 19 sessions.
+    const third = start("00:20");
+    expect(third.chosen).toBe("studio");
+    expect(third.placement.ranked[0]!.reason).toBe(
+      "studio: most room of 3 computers, with no idle CPU thread; 4.5 GiB room (5.5 free of 31, less 0.25 GiB for each working session), 0 of 16 CPU threads idle, 4 sessions.",
+    );
+    // After each kill laptop is last, whatever it shows, until an hour has passed.
+    const after = ["00:30", "00:50", "01:20", "01:48"].map(start);
+    expect(after.map((s) => s.chosen)).toEqual(["minibox", "minibox", "minibox", "minibox"]);
+    expect(after[0]!.placement.lines[2]).toBe(
+      "laptop: 0.8 GiB room (3.3 free of 15, less 0.25 GiB for each working session), 9.2 of 16 CPU threads idle, 10 sessions; a session was killed for memory 2 min ago",
+    );
+    expect(after.map((s) => s.placement.ranked.at(-1)!.environmentId)).toEqual(
+      after.map(() => "laptop"),
+    );
+    // Past the hold it is judged by its room again, which is still under the minimum.
+    expect(start("01:50").placement.lines[2]).toContain("under the 4 GiB minimum");
+  });
+
+  it("puts a computer that killed a session for memory after every other one", () => {
+    const killed = (id: string, freeGiB: number, minutes: number) =>
+      computer(id, 31, freeGiB, 10, 16, { lastMemoryKillAt: minutesAgo(minutes) });
+    const tight = computer("tight", 15, 2, 4, 8);
+    // 20 GiB free two minutes after a kill is behind a computer under the minimum.
+    expect(order(place([killed("roomy", 20, 2), tight]))).toEqual(["tight", "roomy"]);
+    // An hour later the kill no longer counts.
+    expect(order(place([killed("roomy", 20, 61), tight]))).toEqual(["roomy", "tight"]);
+    expect(
+      order(
+        place([killed("roomy", 20, 30), tight], {
+          policy: { ...defaultAllocationPolicy, memoryKillHoldMinutes: 20 },
+        }),
+      ),
+    ).toEqual(["roomy", "tight"]);
+    // When every computer killed one, the start still happens where the most room is.
+    const all = place([killed("roomy", 20, 2), killed("other", 9, 5)]);
+    expect(order(all)).toEqual(["roomy", "other"]);
+    expect(all.ranked[0]!.reason).toContain(
+      "roomy: every computer killed a session for memory within 60 minutes, and this one has the most room;",
+    );
+    // The reserve per working session is a stored value too.
+    const crowded = computer("crowded", 15, 7, 4, 8, { demand: working("crowded", 12) });
+    expect(place([crowded]).lines[0]).toContain("crowded: 4 GiB room (7 free of 15, less 0.25 GiB");
+    expect(
+      place([crowded], { policy: { ...defaultAllocationPolicy, sessionReserveGiB: 0.5 } }).lines[0],
+    ).toContain("crowded: 1 GiB room (7 free of 15, less 0.5 GiB for each working session)");
+    expect(
+      place([crowded], { policy: { ...defaultAllocationPolicy, sessionReserveGiB: 0 } }).lines[0],
+    ).toContain("crowded: 7 GiB room (7 free of 15)");
   });
 });
