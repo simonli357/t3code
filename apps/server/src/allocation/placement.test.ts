@@ -222,6 +222,23 @@ describe("placeWorker", () => {
     );
   });
 
+  it("reports memory pressure on a named computer using only measured alternatives with a checkout", () => {
+    const killed = { ...laptop, lastMemoryKillAt: minutesAgo(2) };
+    const missing = { ...minibox, projects: [] };
+    const held = place([killed, missing, studio], { named: "laptop" });
+    expect(order(held)).toEqual(["laptop"]);
+    expect(held.notes).toEqual([
+      "laptop is short of memory (a session was killed for memory 2 min ago). studio has 18 GiB room.",
+    ]);
+    expect(
+      place([{ ...killed, recentStarts: undefined }, studio], { named: "laptop" }).notes,
+    ).toEqual(held.notes);
+    expect(place([killed, missing], { named: "laptop" }).notes).toEqual([
+      "laptop is short of memory (a session was killed for memory 2 min ago). No other computer was confirmed to have room for this project.",
+    ]);
+    expect(place(three, { named: "laptop" }).notes).toEqual([]);
+  });
+
   it("uses a named computer as given, by ID or label, whatever its numbers", () => {
     const full = computer("studio", 31, 0.5, 0, 16, { environmentLabel: "Studio" });
     const placement = place([laptop, minibox, full], { named: "studio" });
