@@ -109,6 +109,8 @@ async function createOrchestrationSystem(
     readModel: () => runtime.runPromise(snapshotQuery.getSnapshot()),
     readThread: (threadId: ThreadId) =>
       runtime.runPromise(snapshotQuery.getThreadDetailById(threadId)),
+    readThreadShell: (threadId: ThreadId) =>
+      runtime.runPromise(snapshotQuery.getThreadShellById(threadId)),
     run: <A, E>(effect: Effect.Effect<A, E>) => runtime.runPromise(effect),
     dispose: () => runtime.dispose(),
   };
@@ -331,6 +333,156 @@ describe("OrchestrationEngine", () => {
       }
     },
   );
+
+  it("expires a native question when a restart settles its turn and sends late answers as messages", async () => {
+    const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-native-questions-"));
+    const databasePath = NodePath.join(directory, "state.sqlite");
+    let system = await createOrchestrationSystem(databasePath);
+    let tick = 0;
+    const at = () => `2026-01-01T00:00:${String(tick++).padStart(2, "0")}.000Z`;
+    const threadId = ThreadId.make("native-thread");
+    const turnId = TurnId.make("turn-1");
+    const setSession = (commandId: string, status: "running" | "starting" | "ready" | "stopped") =>
+      system.run(
+        system.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make(commandId),
+          threadId,
+          createdAt: at(),
+          session: {
+            threadId,
+            status,
+            providerName: "claudeAgent",
+            runtimeMode: "full-access",
+            activeTurnId: status === "running" ? turnId : null,
+            lastError: null,
+            updatedAt: at(),
+          },
+        }),
+      );
+    const ask = (requestId: string) =>
+      system.run(
+        system.engine.dispatch({
+          type: "thread.activity.append",
+          commandId: CommandId.make(requestId),
+          threadId,
+          createdAt: at(),
+          activity: {
+            id: EventId.make(requestId),
+            kind: "user-input.requested",
+            summary: "User input requested",
+            tone: "info",
+            turnId,
+            createdAt: at(),
+            payload: {
+              requestId,
+              questions: [
+                {
+                  id: "build",
+                  header: "Build which",
+                  question: "Which changes should a worker build?",
+                  options: [
+                    { label: "Map", description: "" },
+                    { label: "Legend", description: "" },
+                  ],
+                  multiSelect: true,
+                },
+              ],
+            },
+          },
+        }),
+      );
+    const resolutions = async () =>
+      Option.getOrThrow(await system.readThread(threadId)).activities.filter(
+        (activity) => activity.kind === "user-input.resolved",
+      );
+    const hasPendingUserInput = async () =>
+      Option.getOrThrow(await system.readThreadShell(threadId)).hasPendingUserInput;
+    try {
+      await system.run(
+        system.engine.dispatch({
+          type: "project.create",
+          commandId: CommandId.make("native-project"),
+          projectId: ProjectId.make("native-project"),
+          title: "Native questions",
+          workspaceRoot: "/tmp/native-questions",
+          createdAt: at(),
+        }),
+      );
+      await system.run(
+        system.engine.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("native-thread"),
+          threadId,
+          projectId: ProjectId.make("native-project"),
+          title: "Native questions",
+          modelSelection: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "opus" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdAt: at(),
+        }),
+      );
+      await setSession("session-running", "running");
+      await ask("question-1");
+
+      // The server restarts while the question waits. Recovery replaces the
+      // provider process and settles the turn without any turn event.
+      await system.dispose();
+      system = await createOrchestrationSystem(databasePath);
+      await setSession("session-restarting", "starting");
+      expect(await hasPendingUserInput()).toBe(true);
+      await setSession("session-ready", "ready");
+      expect(await resolutions()).toMatchObject([
+        {
+          summary: "User input expired",
+          turnId,
+          payload: { requestId: "question-1", expired: true },
+        },
+      ]);
+      expect(await hasPendingUserInput()).toBe(false);
+      await expect(
+        system.run(
+          system.engine.dispatch({
+            type: "thread.user-input.respond",
+            commandId: CommandId.make("stale-answer"),
+            threadId,
+            requestId: ApprovalRequestId.make("question-1"),
+            answers: { build: ["Map"] },
+            createdAt: at(),
+          }),
+        ),
+      ).rejects.toThrow("This question expired when its turn ended.");
+
+      // An older server could leave a question open after its session ended.
+      await setSession("session-stopped", "stopped");
+      await ask("question-2");
+      const lateAnswer = {
+        type: "thread.user-input.respond" as const,
+        commandId: CommandId.make("late-answer"),
+        threadId,
+        requestId: ApprovalRequestId.make("question-2"),
+        answers: { build: ["Map", "Legend"] },
+        createdAt: at(),
+      };
+      await system.run(system.engine.dispatch(lateAnswer));
+      const thread = Option.getOrThrow(await system.readThread(threadId));
+      expect(
+        thread.messages.filter((message) => message.role === "user").map((message) => message.text),
+      ).toEqual(["Which changes should a worker build?\nMap, Legend"]);
+      const events = await system.run(Stream.runCollect(system.engine.readEvents(0)));
+      expect(
+        Array.from(events)
+          .filter((event) => event.commandId === lateAnswer.commandId)
+          .map((event) => event.type),
+      ).toEqual(["thread.activity-appended", "thread.message-sent", "thread.turn-start-requested"]);
+      expect(await hasPendingUserInput()).toBe(false);
+    } finally {
+      await system.dispose();
+      await NodeFSP.rm(directory, { recursive: true, force: true });
+    }
+  });
 
   it("bootstraps command handling from persisted projections without reading the full snapshot", async () => {
     let nextSequence = 8;

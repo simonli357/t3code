@@ -135,6 +135,7 @@ export function foldUserInputActivities(
     if (!isQuestionAnswer(answer)) continue;
     const submittedAnswer =
       Object.keys(answers).length > 0 || Object.keys(attachmentsByQuestionId).length > 0;
+    const resolution = group.findLast((activity) => activity.kind === "user-input.resolved");
     for (const activity of group) replacements.set(activity, null);
     replacements.set(group[0]!, {
       ...group[0]!,
@@ -142,9 +143,11 @@ export function foldUserInputActivities(
       tone: "tool",
       summary: submittedAnswer
         ? "User input submitted"
-        : group.some((activity) => activity.kind === "user-input.resolved")
-          ? "User input dismissed"
-          : "User input requested",
+        : resolution === undefined
+          ? "User input requested"
+          : record(resolution.payload)?.expired === true
+            ? "User input expired"
+            : "User input dismissed",
       payload: answer,
     });
   }

@@ -4862,7 +4862,9 @@ const PlainWorkEntryRow = memo(function PlainWorkEntryRow(props: {
   const answerPreview =
     workEntry.questionAnswer && hasQuestionAnswer(workEntry.questionAnswer)
       ? getQuestionAnswerPreview(workEntry.questionAnswer)
-      : null;
+      : workEntry.questionAnswer && workEntry.label === "User input expired"
+        ? "Expired"
+        : null;
   const viewedImagePath = workEntryViewedImagePath(workEntry);
   const viewedImage =
     viewedImagePath && threadRef

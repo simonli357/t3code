@@ -923,6 +923,37 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       `,
   });
 
+  // The command snapshot carries no activity history, but the decider must see
+  // questions opened before a restart to expire them when their turn ends.
+  const listOpenUserInputLifecycleRows = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: ProjectionThreadActivityDbRowSchema,
+    execute: () =>
+      sql`
+        SELECT
+          activity.activity_id AS "activityId",
+          activity.thread_id AS "threadId",
+          activity.turn_id AS "turnId",
+          activity.tone,
+          activity.kind,
+          activity.summary,
+          activity.payload_json AS "payload",
+          activity.sequence,
+          activity.created_at AS "createdAt"
+        FROM projection_threads AS thread
+        INNER JOIN projection_thread_activities AS activity
+          ON activity.thread_id = thread.thread_id
+        WHERE thread.pending_user_input_count > 0
+          AND json_extract(activity.payload_json, '$.requestId') IS NOT NULL
+          AND activity.kind IN (
+            'user-input.requested',
+            'user-input.resolved',
+            'provider.user-input.respond.failed'
+          )
+        ORDER BY activity.thread_id ASC, activity.created_at ASC, activity.activity_id ASC
+      `,
+  });
+
   const listActiveThreadSessionRows = SqlSchema.findAll({
     Request: ActiveThreadRowsRequest,
     Result: ProjectionThreadSessionDbRowSchema,
@@ -2497,6 +2528,14 @@ pending_approval_requests AS (
               ),
             ),
           ),
+          listOpenUserInputLifecycleRows(undefined).pipe(
+            Effect.mapError(
+              toPersistenceSqlOrDecodeError(
+                "ProjectionSnapshotQuery.getCommandReadModel:listOpenUserInputLifecycle:query",
+                "ProjectionSnapshotQuery.getCommandReadModel:listOpenUserInputLifecycle:decodeRows",
+              ),
+            ),
+          ),
         ]),
       )
       .pipe(
@@ -2509,6 +2548,7 @@ pending_approval_requests AS (
             sessionRows,
             latestTurnRows,
             stateRows,
+            userInputLifecycleRows,
           ]) =>
             Effect.gen(function* () {
               const linkedThreadIds = new Set(pullRequestRows.map((row) => row.threadId));
@@ -2608,6 +2648,12 @@ pending_approval_requests AS (
                 }
                 sessionByThread.set(row.threadId, mapSessionRow(row));
               }
+              const userInputActivitiesByThread = new Map<string, OrchestrationThreadActivity[]>();
+              for (const row of userInputLifecycleRows) {
+                const activities = userInputActivitiesByThread.get(row.threadId) ?? [];
+                activities.push(mapThreadActivityRow(row));
+                userInputActivitiesByThread.set(row.threadId, activities);
+              }
 
               for (let index = 0; index < proposedPlanRows.length; index += 1) {
                 const row = proposedPlanRows[index];
@@ -2658,7 +2704,7 @@ pending_approval_requests AS (
                   deletedAt: row.deletedAt,
                   messages: [],
                   proposedPlans: proposedPlansByThread.get(row.threadId) ?? [],
-                  activities: [],
+                  activities: userInputActivitiesByThread.get(row.threadId) ?? [],
                   checkpoints: [],
                   session: sessionByThread.get(row.threadId) ?? null,
                 });
