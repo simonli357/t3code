@@ -2574,18 +2574,20 @@ const make = Effect.gen(function* () {
   const list = Effect.fn("WorkerControls.list")(function* (owner: ThreadId) {
     const workers =
       yield* sql<Worker>`SELECT * FROM custom_workers WHERE owner_id = ${owner} ORDER BY rowid`;
-    const current = [];
     const local = (yield* peers.localEnvironment).environmentId;
-    for (const worker of workers) {
-      if (worker.state === "remote") {
+    const current = yield* Effect.forEach(
+      workers,
+      Effect.fnUntraced(function* (worker: Worker) {
+        if (worker.state !== "remote") return yield* describe(worker);
         const ownership = yield* canonicalOrganization(ThreadId.make(worker.thread_id)).pipe(
           Effect.option,
         );
-        if (Option.isSome(ownership) && localId(ownership.value.owner, local) !== owner) continue;
-        current.push(yield* describeRemote(owner, worker));
-      } else current.push(yield* describe(worker));
-    }
-    return current;
+        if (Option.isSome(ownership) && localId(ownership.value.owner, local) !== owner) return;
+        return yield* describeRemote(owner, worker);
+      }),
+      { concurrency: 8 },
+    );
+    return current.filter((worker) => worker !== undefined);
   }, Effect.mapError(failure));
   const read = Effect.fn("WorkerControls.read")(function* (
     owner: ThreadId,
