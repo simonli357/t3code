@@ -84,8 +84,7 @@ ID on the computer that is chosen.
 - Computers with room above the minimum and an idle CPU thread come first, then those with room
   but no idle CPU. Within each group the most room wins, counted in GiB, so a small computer is
   chosen only while it has as much room as a large one.
-- A computer under the minimum is used only when every computer is under it; the start still
-  happens and the result says so.
+- A computer under the minimum is chosen only when every computer is under it.
 - A computer where the system killed a session for lack of memory in the last hour comes after
   all of those: it is used only when every computer is in that state.
 - A computer that does not answer, could not be measured or runs a T3 version from before this
@@ -93,9 +92,14 @@ ID on the computer that is chosen.
 - If no account on the chosen computer can start the worker and one on another computer can,
   that computer is used and the result says so.
 
-Name a computer when the work needs one, such as tooling or data on one machine: a named
-computer is used as given, whatever its numbers. A session you fork stays on its source's
-computer.
+Name a computer when the work needs one, such as tooling or data on one machine. A session you
+fork stays on its source's computer.
+
+When a start or fork would land on a computer that is short of room (under the minimum, a
+session killed there for lack of memory in the last hour, or a named computer that did not
+answer), nothing starts. The result has `started: false`, the reason with the computer that has
+room instead, and one line per computer, so the agent decides: another computer, the server's
+choice, waiting, or the same call again with `startAnyway: true`, which always starts there.
 
 The five numbers behind this are stored with the allocation policy on the coordinator and
 apply to the next start on every computer: the expected memory of a worker (3 GiB at first), the

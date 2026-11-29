@@ -57,6 +57,11 @@ export interface ComputerPlacement {
   readonly refusal?: string;
   readonly lines: ReadonlyArray<string>;
   readonly notes: ReadonlyArray<string>;
+  /**
+   * By environment ID, each computer that is short of room (under the minimum, a session killed
+   * for memory within the hold, or no answer): why, and the computer with room instead.
+   */
+  readonly short: ReadonlyMap<string, string>;
 }
 
 /** The stored values behind the choice of computer. */
@@ -77,7 +82,8 @@ export const placementValues = (policy: AllocationPolicy) => ({
  * minimum, then those where the system killed a session for memory within the hold; inside
  * each group the most room wins, so a small computer is chosen only while it has as much room
  * as a large one. A computer that did not answer, was not measured or has no checkout of the
- * project is never ranked. A named computer is used as given.
+ * project is never ranked. A named computer is used as given; `short` says which computers a
+ * start should not go to without the master's decision.
  */
 export function placeWorker(input: {
   readonly at: string;
@@ -203,25 +209,29 @@ export function placeWorker(input: {
         (b.idle ?? -Infinity) - (a.idle ?? -Infinity) ||
         a.numbers.label.localeCompare(b.numbers.label),
     );
+  const alternative =
+    input.project?.found === false ? undefined : eligible.find((c) => c.group < 2);
+  const instead = alternative
+    ? `${alternative.numbers.label} has ${alternative.room} GiB room.`
+    : `No other computer was confirmed to have room${input.project ? " for this project" : ""}.`;
+  const short = new Map(
+    computers.flatMap((c) => {
+      const why = !c.numbers.reachable
+        ? `${c.numbers.label} did not answer, so its room is unknown.`
+        : c.killed
+          ? `${c.numbers.label} is short of memory (a session was killed for memory ${c.killedMinutesAgo} min ago).`
+          : c.room !== null && c.room < minFreeMemoryGiB
+            ? `${c.numbers.label} is short of memory (${c.room} GiB room is below the ${minFreeMemoryGiB} GiB minimum).`
+            : null;
+      return why === null ? [] : [[c.numbers.environmentId, `${why} ${instead}`] as const];
+    }),
+  );
   if (input.named !== undefined) {
     const name = input.named.toLowerCase();
     const named = computers.find(
       (c) => c.numbers.environmentId === input.named || c.numbers.label.toLowerCase() === name,
     );
     const because = input.namedBecause ?? "named in the request";
-    if (named && (named.killed || (named.room !== null && named.room < minFreeMemoryGiB))) {
-      const pressure = named.killed
-        ? `a session was killed for memory ${named.killedMinutesAgo} min ago`
-        : `${named.room} GiB room is below the ${minFreeMemoryGiB} GiB minimum`;
-      const alternative =
-        input.project?.found === false ? undefined : eligible.find((c) => c.group < 2);
-      notes.unshift(
-        `${named.numbers.label} is short of memory (${pressure}). ` +
-          (alternative
-            ? `${alternative.numbers.label} has ${alternative.room} GiB room.`
-            : "No other computer was confirmed to have room for this project."),
-      );
-    }
     return {
       ranked: [
         named
@@ -239,6 +249,7 @@ export function placeWorker(input: {
       ],
       lines,
       notes,
+      short,
     };
   }
   if (input.project && !input.project.found)
@@ -247,6 +258,7 @@ export function placeWorker(input: {
       refusal: `Project ${input.project.id} was not found on this computer. Give your own computer's projectId, or name the computer (environmentId) that has this project.`,
       lines,
       notes,
+      short,
     };
   if (!eligible.length)
     return {
@@ -254,6 +266,7 @@ export function placeWorker(input: {
       refusal: `No computer could be chosen: ${lines.join(" | ")}. Name a computer (environmentId) to start there anyway.`,
       lines,
       notes,
+      short,
     };
   const best = eligible[0]!;
   const others = eligible.length - 1;
@@ -280,5 +293,6 @@ export function placeWorker(input: {
     ),
     lines,
     notes,
+    short,
   };
 }

@@ -3420,7 +3420,7 @@ it.effect(
 );
 
 it.effect(
-  "a named computer is used as given, and one that cannot start any account is passed over",
+  "a named computer short of room starts only when the master insists, and one that cannot start any account is passed over",
   () => {
     const f = placementFixture();
     return Effect.gen(function* () {
@@ -3438,12 +3438,42 @@ it.effect(
       );
       expect(f.calls[0]?.environment).toBeUndefined();
       link("big", 15);
-      // Named, a computer under the minimum is still the one used.
-      const named = yield* assignments.startWorker(
+      // Named, a computer under the minimum is not started on: the master sees every computer's
+      // numbers and decides.
+      const stopped = yield* assignments.startWorker(
         workerStart("w2", { environmentId: "full" }),
         master,
       );
+      expect(stopped).toMatchObject({
+        threadId: "w2",
+        started: false,
+        state: "chosen",
+        computer: { environmentId: "full" },
+      });
+      expect(stopped.shortOfRoom).toBe(
+        "full is short of memory (1 GiB room is below the 4 GiB minimum). big has 15 GiB room. Nothing was started. Name another computer (environmentId), omit environmentId so the server chooses, or repeat this call with startAnyway: true to start on full anyway.",
+      );
+      expect(stopped.computers).toEqual([
+        "Local: 7 GiB room (10 free of 16, less 1 just started at 3 GiB each), 12 of 16 CPU threads idle, 0 sessions",
+        "big: 15 GiB room (15 free of 31), 12 of 16 CPU threads idle, 0 sessions",
+        "full: 1 GiB room (1 free of 31), 12 of 16 CPU threads idle, 0 sessions; under the 4 GiB minimum",
+      ]);
+      expect(f.calls).toHaveLength(1);
+      // A preview says so too.
+      const preview = yield* assignments.previewWorker(
+        { ...workerStart("w2", { environmentId: "full" }) },
+        master,
+      );
+      expect(preview.notes?.[0]).toBe(
+        "full is short of memory (1 GiB room is below the 4 GiB minimum). big has 15 GiB room. A start there stops unless it sets startAnyway.",
+      );
+      // Insisting starts it there, with the same IDs.
+      const named = yield* assignments.startWorker(
+        { ...workerStart("w2", { environmentId: "full" }), startAnyway: true },
+        master,
+      );
       expect(named).toMatchObject({ started: true, computer: { environmentId: "full" } });
+      expect(named.shortOfRoom).toBeUndefined();
       expect(named.computer?.reason).toBe(
         "full: named in the request; 1 GiB room (1 free of 31), 12 of 16 CPU threads idle, 0 sessions.",
       );
@@ -3456,18 +3486,77 @@ it.effect(
         ["w1", "automatic"],
       ]);
       expect(f.calls[1]).toMatchObject({ environment: "full", projectId: "full-project" });
+      // A named computer with room starts at once.
+      const roomyNamed = yield* assignments.startWorker(
+        workerStart("w3", { environmentId: "big" }),
+        master,
+      );
+      expect(roomyNamed).toMatchObject({ started: true, computer: { environmentId: "big" } });
+      expect(roomyNamed.shortOfRoom).toBeUndefined();
+      expect(f.calls[2]).toMatchObject({ environment: "big", threadId: "w3" });
       // A project this computer does not know cannot be placed; nothing starts.
       const unknown = yield* Effect.flip(
         assignments.startWorker(
-          { ...workerStart("w3"), projectId: ProjectId.make("elsewhere") },
+          { ...workerStart("w4"), projectId: ProjectId.make("elsewhere") },
           master,
         ),
       );
       expect(unknown.detail).toContain("Project elsewhere was not found on this computer.");
-      expect(f.calls).toHaveLength(2);
+      expect(f.calls).toHaveLength(3);
     }).pipe(Effect.provide(f.layer), Effect.scoped);
   },
 );
+
+it.effect("a spawn or fork on a computer short of room starts only when the master insists", () => {
+  const f = placementFixture();
+  return Effect.gen(function* () {
+    const { allocation, assignments } = yield* f.setup;
+    const master = ThreadId.make("master");
+    const link = yield* f.link(allocation);
+    link("full", 1);
+    link("big", 15);
+    const fork = {
+      sourceThreadId: ThreadId.make("source"),
+      threadId: ThreadId.make("fork1"),
+      title: "fork",
+      prompt: "Do the task",
+      modelSelection: { instanceId: provider.instanceId, model: "astra" },
+      environment: "full",
+    };
+    const stopped = yield* assignments.spawnWorker(master, fork);
+    expect(stopped).toEqual({
+      threadId: "fork1",
+      started: false,
+      shortOfRoom:
+        "full is short of memory (1 GiB room is below the 4 GiB minimum). big has 15 GiB room. Nothing was started. Repeat this call with startAnyway: true to start on full anyway, or start a fresh worker with t3_start_allocated_assignment, which chooses a computer with room.",
+      computer: {
+        environmentId: "full",
+        label: "full",
+        projectId: null,
+        reason:
+          "full: named in the request; 1 GiB room (1 free of 31), 12 of 16 CPU threads idle, 0 sessions.",
+      },
+      computers: [
+        "Local: 10 GiB room (10 free of 16), 12 of 16 CPU threads idle, 0 sessions",
+        "full: 1 GiB room (1 free of 31), 12 of 16 CPU threads idle, 0 sessions; under the 4 GiB minimum",
+        "big: 15 GiB room (15 free of 31), 12 of 16 CPU threads idle, 0 sessions",
+      ],
+    });
+    expect(f.calls).toHaveLength(0);
+    // Insisting forks there.
+    const forced = yield* assignments.spawnWorker(master, { ...fork, startAnyway: true });
+    expect(forced).toMatchObject({ threadId: "fork1", state: "queued" });
+    expect(f.calls).toEqual([fork]);
+    // On a computer with room, here, it forks at once.
+    const { environment: _full, ...here } = fork;
+    const local = yield* assignments.spawnWorker(master, {
+      ...here,
+      threadId: ThreadId.make("fork2"),
+    });
+    expect(local).toMatchObject({ threadId: "fork2", state: "queued" });
+    expect(f.calls).toHaveLength(2);
+  }).pipe(Effect.provide(f.layer), Effect.scoped);
+});
 
 it.effect(
   "the values behind the choice of computer are stored policy, edited like the others",

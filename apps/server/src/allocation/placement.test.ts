@@ -222,21 +222,31 @@ describe("placeWorker", () => {
     );
   });
 
-  it("reports memory pressure on a named computer using only measured alternatives with a checkout", () => {
+  it("says which computers are short of room, with a measured alternative that has a checkout", () => {
     const killed = { ...myacer, lastMemoryKillAt: minutesAgo(2) };
     const missing = { ...myalien, projects: [] };
     const held = place([killed, missing, sliara], { named: "myacer" });
     expect(order(held)).toEqual(["myacer"]);
-    expect(held.notes).toEqual([
+    expect(held.short.get("myacer")).toBe(
       "myacer is short of memory (a session was killed for memory 2 min ago). sliara has 18 GiB room.",
-    ]);
+    );
     expect(
-      place([{ ...killed, recentStarts: undefined }, sliara], { named: "myacer" }).notes,
-    ).toEqual(held.notes);
-    expect(place([killed, missing], { named: "myacer" }).notes).toEqual([
+      place([{ ...killed, recentStarts: undefined }, sliara], { named: "myacer" }).short,
+    ).toEqual(new Map([["myacer", held.short.get("myacer")]]));
+    expect(place([killed, missing], { named: "myacer" }).short.get("myacer")).toBe(
       "myacer is short of memory (a session was killed for memory 2 min ago). No other computer was confirmed to have room for this project.",
+    );
+    // Under the minimum, or no answer, is short too; a computer with room is not.
+    const full = computer("myacer", 15, 1, 4, 8);
+    const down = { ...myalien, complete: false };
+    expect([...place([full, down, sliara]).short]).toEqual([
+      [
+        "myacer",
+        "myacer is short of memory (1 GiB room is below the 4 GiB minimum). sliara has 18 GiB room.",
+      ],
+      ["myalien", "myalien did not answer, so its room is unknown. sliara has 18 GiB room."],
     ]);
-    expect(place(three, { named: "myacer" }).notes).toEqual([]);
+    expect(place(three, { named: "myacer" }).short.size).toBe(0);
   });
 
   it("uses a named computer as given, by ID or label, whatever its numbers", () => {

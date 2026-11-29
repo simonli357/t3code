@@ -111,6 +111,14 @@ reserving call would be refused as a conflict. A retry stays on its first comput
 remembered placement or the worker record. A computer on a build without `recentStarts` is not
 chosen automatically, since its starts cannot be counted.
 
+**A start onto a computer short of room is the master's decision.** Named computers were once
+used as given, and forks were never measured; masters named a full computer from habit and the
+system killed agents for memory. So a start or fork whose computer is under the minimum, killed
+a session for memory within the hold, or did not answer returns `started: false` with every
+computer's line, and `startAnyway` starts it there regardless. It is a decision point, not a
+cap: only the master knows whether the work needs that machine. A retry of an assignment that
+already started is not stopped.
+
 **Free memory at one instant is not room.** One reading of free memory does not show what the sessions already on a computer do, and no
 server samples memory between reads (the Computers page keeps a history only while it is open).
 So room also loses a stored reserve per working session, and a computer whose placement read

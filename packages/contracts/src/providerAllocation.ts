@@ -743,6 +743,8 @@ export const WorkerStartInput = Schema.Struct({
   title: AllocationStart.fields.title,
   prompt: AllocationStart.fields.prompt,
   ...workerChoiceFields,
+  /** Start on the chosen computer even when it is short of room. */
+  startAnyway: Schema.optional(Schema.Boolean),
 });
 export type WorkerStartInput = typeof WorkerStartInput.Type;
 /** The automatic request a worker choice stands for. */
@@ -812,9 +814,21 @@ export type WorkerChoice = typeof WorkerChoice.Type;
 export const WorkerStartResult = Schema.Struct({
   threadId: ThreadId,
   started: Schema.Boolean,
+  /** Nothing started because the computer is short of room: why, and how to decide. */
+  shortOfRoom: Schema.optional(Schema.String),
   ...WorkerChoice.fields,
 });
 export type WorkerStartResult = typeof WorkerStartResult.Type;
+/** A spawn or fork that did not start because its computer is short of room. */
+export const WorkerSpawnStopped = Schema.Struct({
+  threadId: ThreadId,
+  started: Schema.Literal(false),
+  shortOfRoom: Schema.String,
+  computer: WorkerComputer,
+  computers: Schema.Array(Schema.String),
+  notes: Schema.optional(Schema.Array(Schema.String)),
+});
+export type WorkerSpawnStopped = typeof WorkerSpawnStopped.Type;
 const effortOf = (driver: string, options: ReadonlyArray<ProviderOptionSelection>) => {
   const value = options.find((option) => option.id === routingEffortOptionId(driver))?.value;
   return typeof value === "string" ? value : null;

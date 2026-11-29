@@ -18,6 +18,7 @@ import {
   type ModelRoutingDecision,
   type WorkerChoice,
   type WorkerChoiceInput,
+  type WorkerSpawnStopped,
   type WorkerStartInput,
   type WorkerStartResult,
   CommandId,
@@ -55,6 +56,11 @@ type StoredRecommendation = typeof StoredRecommendation.Type;
 const encodeStored = Schema.encodeSync(Schema.fromJsonString(StoredRecommendation));
 const intentOf = (value: unknown) =>
   NodeCrypto.createHash("sha256").update(stableStringify(value)).digest("hex");
+/** `t3_worker_spawn`'s input: a spawn or fork, and whether to start it on a computer short of room. */
+export const SpawnInput = Schema.Struct({
+  ...Workers.RemoteSpawnInput.fields,
+  startAnyway: Schema.optional(Schema.Boolean),
+});
 
 export class AllocationAssignments extends Context.Service<
   AllocationAssignments,
@@ -76,6 +82,14 @@ export class AllocationAssignments extends Context.Service<
       input: WorkerChoiceInput,
       owner: ThreadId,
     ) => Effect.Effect<WorkerChoice, AllocationError>;
+    /**
+     * A master's spawn or fork on its own computer or the named one. Like `startWorker`, it does
+     * not start on a computer short of room unless `startAnyway` is set.
+     */
+    readonly spawnWorker: (
+      owner: ThreadId,
+      input: typeof SpawnInput.Type,
+    ) => Effect.Effect<typeof Workers.WorkerResult.Type | WorkerSpawnStopped, Workers.WorkerError>;
   }
 >()("t3/allocation/AllocationAssignments") {}
 
@@ -144,19 +158,19 @@ const make = Effect.gen(function* () {
     for (const [assignmentId, start] of placed)
       if (at - Date.parse(start.at) > MAX_START_SETTLE_MINUTES * 60_000)
         placed.delete(assignmentId);
+    const earlier = worker
+      ? (placed.get(worker.assignmentId)?.environmentId ??
+        (yield* sql<{
+          environment_id: string | null;
+        }>`SELECT json_extract(plan_json, '$.environmentId') AS environment_id FROM custom_workers WHERE thread_id = ${worker.threadId}`.pipe(
+          Effect.map((rows) =>
+            rows[0] ? (rows[0].environment_id ?? local.environmentId) : undefined,
+          ),
+          Effect.mapError(() => invalid("Could not inspect the worker's earlier start.")),
+        )))
+      : undefined;
     // A retry of a start stays on the computer its first attempt chose.
-    const retained =
-      worker && input.environmentId === undefined
-        ? (placed.get(worker.assignmentId)?.environmentId ??
-          (yield* sql<{
-            environment_id: string | null;
-          }>`SELECT json_extract(plan_json, '$.environmentId') AS environment_id FROM custom_workers WHERE thread_id = ${worker.threadId}`.pipe(
-            Effect.map((rows) =>
-              rows[0] ? (rows[0].environment_id ?? local.environmentId) : undefined,
-            ),
-            Effect.mapError(() => invalid("Could not inspect the worker's earlier start.")),
-          )))
-        : undefined;
+    const retained = input.environmentId === undefined ? earlier : undefined;
     const placement = yield* allocation.place({
       projectId: input.projectId,
       environmentId: input.environmentId ?? retained,
@@ -204,6 +218,8 @@ const make = Effect.gen(function* () {
       selection,
       computer,
       computers: placement.lines,
+      // An assignment that already started has nothing left to decide.
+      short: earlier === undefined ? placement.short.get(computer.environmentId) : undefined,
       notes: [
         ...(computer === best
           ? []
@@ -477,13 +493,61 @@ const make = Effect.gen(function* () {
     start: (raw, owner) => starts.withPermit(start(raw, owner)),
     previewWorker: (input, owner) =>
       settle(input, owner).pipe(
-        Effect.map(({ selection, ...placement }) => workerChoice(selection, placement)),
+        Effect.map(({ selection, short, ...placement }) =>
+          workerChoice(selection, {
+            ...placement,
+            notes: short
+              ? [`${short} A start there stops unless it sets startAnyway.`, ...placement.notes]
+              : placement.notes,
+          }),
+        ),
       ),
-    // One start at a time, so the next one sees where this one went.
-    startWorker: ({ assignmentId, threadId, title, prompt, ...choice }, owner) =>
+    spawnWorker: (owner, { startAnyway, ...input }) =>
       Effect.gen(function* () {
-        const placement = yield* settle(choice, owner, { assignmentId, threadId });
-        const { computer } = placement;
+        // A worker start places itself; a retry of a spawn that exists has nothing to decide.
+        const exists =
+          input.allocation !== undefined ||
+          (yield* sql`SELECT 1 FROM custom_workers WHERE thread_id = ${input.threadId}`.pipe(
+            Effect.orElseSucceed(() => []),
+          )).length > 0;
+        if (startAnyway || exists) return yield* workers.spawn(owner, input);
+        // Without a reading the spawn goes ahead, as it did before computers were read.
+        const placement = yield* allocation
+          .place({
+            environmentId: input.environment ?? local.environmentId,
+            threadId: input.threadId,
+            placed: [...placed.values()],
+          })
+          .pipe(Effect.orElseSucceed(() => undefined));
+        const computer = placement?.ranked[0];
+        const short = computer && placement?.short.get(computer.environmentId);
+        if (!placement || !computer || !short) return yield* workers.spawn(owner, input);
+        return {
+          threadId: input.threadId,
+          started: false as const,
+          shortOfRoom: `${short} Nothing was started. Repeat this call with startAnyway: true to start on ${computer.label} anyway, or start a fresh worker with t3_start_allocated_assignment, which chooses a computer with room.`,
+          computer,
+          computers: placement.lines,
+          ...(placement.notes.length ? { notes: placement.notes } : {}),
+        };
+      }),
+    // One start at a time, so the next one sees where this one went.
+    startWorker: ({ assignmentId, threadId, title, prompt, startAnyway, ...choice }, owner) =>
+      Effect.gen(function* () {
+        const { short, ...settled } = yield* settle(choice, owner, { assignmentId, threadId });
+        const { computer } = settled;
+        if (short && !startAnyway)
+          return {
+            threadId,
+            started: false,
+            shortOfRoom: `${short} Nothing was started. ${
+              choice.environmentId === undefined
+                ? `Wait for room, or repeat this call with startAnyway: true to start on ${computer.label} anyway.`
+                : `Name another computer (environmentId), omit environmentId so the server chooses, or repeat this call with startAnyway: true to start on ${computer.label} anyway.`
+            }`,
+            ...workerChoice(settled.selection, settled),
+          };
+        const placement = { ...settled, notes: short ? [short, ...settled.notes] : settled.notes };
         placed.set(assignmentId, {
           environmentId: computer.environmentId,
           threadId,
