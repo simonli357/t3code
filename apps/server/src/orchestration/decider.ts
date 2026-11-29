@@ -44,7 +44,7 @@ import {
   requireThreadAbsent,
   requireThreadNotArchived,
 } from "./commandInvariants.ts";
-import { projectEvent } from "./projector.ts";
+import { projectEvent, settledTurnStateForSessionStatus } from "./projector.ts";
 import { threadHasQueuedTurnStart } from "./ThreadSettlementPolicy.ts";
 
 const monogramSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -1665,6 +1665,18 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         threadId: command.threadId,
       });
       const request = userInputActivity;
+      // A client that has not seen the expiry yet must not reach the provider,
+      // which no longer holds the question.
+      if (
+        request?.kind === "user-input.resolved" &&
+        Predicate.isObject(request.payload) &&
+        request.payload.expired === true
+      ) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "This question expired when its turn ended. Send your answer as a message.",
+        });
+      }
       const attachments = Object.values(command.attachmentsByQuestionId ?? {}).flat();
       let questionTextById: Record<string, string> = {};
       if (attachments.length > 0) {
@@ -1694,10 +1706,15 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           }
         }
       }
+      // No provider session can take a native answer any more, so deliver it
+      // as a message rather than lose it.
+      const nativeSessionGone =
+        request?.kind === "user-input.requested" &&
+        (thread.session === null || thread.session.status === "stopped");
       if (
         request &&
         Predicate.isObject(request.payload) &&
-        request.payload.responseMode === "message"
+        (request.payload.responseMode === "message" || nativeSessionGone)
       ) {
         const payload = decodeUserInputRequestedPayload(request.payload);
         if (request.kind !== "user-input.requested" || Option.isNone(payload)) {
@@ -1708,7 +1725,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         }
         const replies: string[] = [];
         for (const question of payload.value.questions) {
-          const answer = command.answers[question.id];
+          const rawAnswer = command.answers[question.id];
+          // Multiple-choice questions answer with the list of chosen options.
+          const answer = Array.isArray(rawAnswer) ? rawAnswer.join(", ") : rawAnswer;
           if (
             typeof answer !== "string" ||
             (answer.trim().length === 0 && !command.attachmentsByQuestionId?.[question.id]?.length)
@@ -1946,6 +1965,50 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           session: command.session,
         },
       };
+      // A native question is answered through a callback in the provider
+      // process. Once this session settles the turn that asked it (which a
+      // restart does without any turn event), or stops altogether, nothing can
+      // receive the answer, so the question expires instead of blocking the
+      // composer. Questions from other turns may belong to child agents that
+      // are still running, so only a stopped session expires those.
+      const settledTurnId =
+        thread.latestTurn?.state === "running" &&
+        settledTurnStateForSessionStatus(command.session.status) !== null
+          ? thread.latestTurn.turnId
+          : null;
+      const expiredQuestionEvents: Array<Omit<OrchestrationEvent, "sequence">> = [];
+      if (settledTurnId !== null || command.session.status === "stopped") {
+        for (const [requestId, request] of openRequests(thread)) {
+          if (
+            request.kind !== "user-input.requested" ||
+            (Predicate.isObject(request.payload) && request.payload.responseMode === "message") ||
+            (command.session.status !== "stopped" && request.turnId !== settledTurnId)
+          ) {
+            continue;
+          }
+          expiredQuestionEvents.push({
+            ...(yield* withEventBase({
+              aggregateKind: "thread",
+              aggregateId: command.threadId,
+              occurredAt: command.createdAt,
+              commandId: command.commandId,
+            })),
+            type: "thread.activity-appended",
+            payload: {
+              threadId: command.threadId,
+              activity: {
+                id: EventId.make(`expired:${command.commandId}:${requestId}`),
+                kind: "user-input.resolved",
+                summary: "User input expired",
+                tone: "info",
+                turnId: request.turnId,
+                createdAt: command.createdAt,
+                payload: { requestId, expired: true },
+              },
+            },
+          });
+        }
+      }
       // Only a session coming alive is activity worth waking a settled thread
       // for — status writes like ready/stopped/error arrive after the fact and
       // must not fight a user's explicit settle. Snooze is deliberately NOT
@@ -1958,7 +2021,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         command.session.status === "starting" || command.session.status === "running";
       // Real activity resets ANY override (settled wakes, active unpins).
       if (thread.settledOverride === null || !isSessionActivity) {
-        return sessionSetEvent;
+        return expiredQuestionEvents.length === 0
+          ? sessionSetEvent
+          : [sessionSetEvent, ...expiredQuestionEvents];
       }
       const unsettledEvent: Omit<OrchestrationEvent, "sequence"> = {
         ...(yield* withEventBase({
@@ -1974,7 +2039,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           updatedAt: command.createdAt,
         },
       };
-      return [unsettledEvent, sessionSetEvent];
+      return [unsettledEvent, sessionSetEvent, ...expiredQuestionEvents];
     }
 
     case "thread.message.assistant.delta":

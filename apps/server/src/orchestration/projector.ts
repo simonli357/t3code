@@ -60,7 +60,8 @@ type ThreadPatch = Partial<Omit<OrchestrationThread, "id" | "projectId">>;
 const MAX_THREAD_MESSAGES = 2_000;
 const MAX_THREAD_CHECKPOINTS = 500;
 
-// Async questions can stay open while the agent produces more activity.
+// Questions can stay open while the agent produces more activity, and the
+// decider needs open native ones to expire them when their turn ends.
 // Match the database snapshot's pending-question retention.
 function retainThreadActivities(activities: OrchestrationThread["activities"]) {
   const recentStart = activities.length - 500;
@@ -70,7 +71,7 @@ function retainThreadActivities(activities: OrchestrationThread["activities"]) {
     if (!Predicate.isObject(activity.payload)) continue;
     const requestId = activity.payload.requestId;
     if (typeof requestId !== "string") continue;
-    if (activity.kind === "user-input.requested" && activity.payload.responseMode === "message") {
+    if (activity.kind === "user-input.requested") {
       pending.set(requestId, activity);
     } else if (activity.kind === "user-input.resolved") {
       pending.delete(requestId);
@@ -99,7 +100,7 @@ function checkpointStatusToLatestTurnState(status: "ready" | "missing" | "error"
  * leaves the "running" status, or null while the session is (re)starting or
  * running and the turn must stay unsettled.
  */
-function settledTurnStateForSessionStatus(
+export function settledTurnStateForSessionStatus(
   status: OrchestrationSession["status"],
 ): "completed" | "interrupted" | "error" | null {
   switch (status) {
