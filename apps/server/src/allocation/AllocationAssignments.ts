@@ -140,6 +140,23 @@ const make = Effect.gen(function* () {
   const label = (request: Pick<AllocationRequest, "driver" | "model" | "options">) =>
     profileLabel(request.driver, request.model, request.options);
   const invalid = (detail: string) => new AllocationError({ code: "invalid", detail });
+  /** A worker choice, also for a computer whose accounts could not be read. */
+  const choiceThere = (
+    selection: ModelRoutingDecision | undefined,
+    placement: NonNullable<Parameters<typeof workerChoice>[1]>,
+    unread?: string,
+  ): WorkerChoice =>
+    selection
+      ? workerChoice(selection, placement)
+      : {
+          state: "unavailable",
+          chosen: null,
+          reason: `No account on ${placement.computer.label} could be read${unread ? ` (${unread})` : ""}.`,
+          accounts: [],
+          ...(placement.notes.length ? { notes: [...placement.notes] } : {}),
+          computer: placement.computer,
+          computers: [...placement.computers],
+        };
   /**
    * Worker starts this computer placed, by assignment. A computer reports a worker only once
    * its session exists there, so the next choice counts these too, and a retry keeps its computer.
@@ -196,9 +213,21 @@ const make = Effect.gen(function* () {
     const startable = (selection: ModelRoutingDecision | undefined) =>
       selection?.allocation?.decision.selectedInstanceId !== undefined &&
       selection.allocation.decision.selectedInstanceId !== null;
-    // Only the last candidate's failure is the caller's: an earlier one just moves on.
-    const first = yield* placement.ranked.length > 1
-      ? preview(best.environmentId).pipe(Effect.orElseSucceed(() => undefined))
+    // An assignment that already started has nothing left to decide.
+    const shortOf = (c: { readonly environmentId: string }) =>
+      earlier === undefined ? placement.short.get(c.environmentId) : undefined;
+    // Only the last candidate's failure is the caller's: an earlier one just moves on. A computer
+    // short of room is shown to the master even when no account there could be read.
+    let unread: string | undefined;
+    const first = yield* placement.ranked.length > 1 || shortOf(best)
+      ? preview(best.environmentId).pipe(
+          Effect.catch((cause) =>
+            Effect.sync(() => {
+              unread = cause.detail;
+              return undefined;
+            }),
+          ),
+        )
       : preview(best.environmentId);
     let computer = best;
     let selection = first;
@@ -212,14 +241,15 @@ const make = Effect.gen(function* () {
         selection = next;
         break;
       }
-    selection ??= yield* preview(best.environmentId);
-    if (!selection) return yield* invalid("Model selection returned no decision.");
+    if (!selection && !shortOf(best)) selection = yield* preview(best.environmentId);
+    if (!selection && !shortOf(computer))
+      return yield* invalid("Model selection returned no decision.");
     return {
       selection,
+      unread,
       computer,
       computers: placement.lines,
-      // An assignment that already started has nothing left to decide.
-      short: earlier === undefined ? placement.short.get(computer.environmentId) : undefined,
+      short: shortOf(computer),
       notes: [
         ...(computer === best
           ? []
@@ -493,13 +523,17 @@ const make = Effect.gen(function* () {
     start: (raw, owner) => starts.withPermit(start(raw, owner)),
     previewWorker: (input, owner) =>
       settle(input, owner).pipe(
-        Effect.map(({ selection, short, ...placement }) =>
-          workerChoice(selection, {
-            ...placement,
-            notes: short
-              ? [`${short} A start there stops unless it sets startAnyway.`, ...placement.notes]
-              : placement.notes,
-          }),
+        Effect.map(({ selection, unread, short, ...placement }) =>
+          choiceThere(
+            selection,
+            {
+              ...placement,
+              notes: short
+                ? [`${short} A start there stops unless it sets startAnyway.`, ...placement.notes]
+                : placement.notes,
+            },
+            unread,
+          ),
         ),
       ),
     spawnWorker: (owner, { startAnyway, ...input }) =>
@@ -545,7 +579,7 @@ const make = Effect.gen(function* () {
                 ? `Wait for room, or repeat this call with startAnyway: true to start on ${computer.label} anyway.`
                 : `Name another computer (environmentId), omit environmentId so the server chooses, or repeat this call with startAnyway: true to start on ${computer.label} anyway.`
             }`,
-            ...workerChoice(settled.selection, settled),
+            ...choiceThere(settled.selection, settled, settled.unread),
           };
         const placement = { ...settled, notes: short ? [short, ...settled.notes] : settled.notes };
         placed.set(assignmentId, {

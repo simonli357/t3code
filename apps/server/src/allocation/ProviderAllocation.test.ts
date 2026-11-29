@@ -3324,7 +3324,9 @@ const placementFixture = () => {
         f.state.peers = [...peers.values()];
       };
     });
-  return { ...f, link };
+  /** A linked computer that stops answering. */
+  const silence = (id: string) => peers.delete(id);
+  return { ...f, link, silence };
 };
 const workerStart = (id: string, extra: { environmentId?: string } = {}) => ({
   assignmentId: id,
@@ -3494,6 +3496,25 @@ it.effect(
       expect(roomyNamed).toMatchObject({ started: true, computer: { environmentId: "big" } });
       expect(roomyNamed.shortOfRoom).toBeUndefined();
       expect(f.calls[2]).toMatchObject({ environment: "big", threadId: "w3" });
+      // A named computer that does not answer is not started on either, though none of its
+      // accounts can be read.
+      f.silence("full");
+      const silent = yield* assignments.startWorker(
+        workerStart("w5", { environmentId: "full" }),
+        master,
+      );
+      expect(silent).toMatchObject({
+        threadId: "w5",
+        started: false,
+        state: "unavailable",
+        chosen: null,
+        computer: { environmentId: "full", reason: "full: named in the request; did not answer." },
+      });
+      expect(silent.shortOfRoom).toMatch(
+        /^full did not answer, so its room is unknown\. big has 12 GiB room\. Nothing was started\./,
+      );
+      expect(silent.computers?.[2]).toBe("full: did not answer");
+      expect(f.calls).toHaveLength(3);
       // A project this computer does not know cannot be placed; nothing starts.
       const unknown = yield* Effect.flip(
         assignments.startWorker(
