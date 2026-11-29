@@ -89,6 +89,7 @@ import type {
 } from "../../lib/threadActivity";
 import { PendingApprovalCard } from "./PendingApprovalCard";
 import { ComposerFeedback } from "./ComposerFeedback";
+import { SessionMoveNoticeCard, useSessionMoveNotice } from "./SessionMoveNotice";
 import { ComposerUsageLimits } from "./ComposerUsageLimits";
 import { PendingUserInputCard } from "./PendingUserInputCard";
 import { ThreadCreationFailedCard } from "./ThreadCreationFailedCard";
@@ -274,6 +275,7 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
     () => threadDevicePreviews(deviceState.data, props.selectedThread.id),
     [deviceState.data, props.selectedThread.id],
   );
+  const sessionMove = useSessionMoveNotice(props.environmentId, props.selectedThread.id);
   const openDevicePreview = useCallback(() => {
     Keyboard.dismiss();
     navigation.navigate("ThreadDevicePreview", {
@@ -985,6 +987,7 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
                 onScrollToEnd={handleScrollToEnd}
               />
               <View className="w-full self-center" style={{ maxWidth: contentMaxWidth }}>
+                <SessionMoveNoticeCard {...sessionMove} />
                 {props.feedbackSubmissions.map((submission) => (
                   <ComposerFeedback
                     key={submission.id}
@@ -1090,7 +1093,9 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
                   // them against a thread id the server may still reject
                   // would strand them in the outbox.
                   sendBlockedReason={
-                    props.creationState?.kind === "preparing" ? "Starting the task…" : null
+                    props.creationState?.kind === "preparing"
+                      ? "Starting the task…"
+                      : (sessionMove.notice?.title ?? null)
                   }
                   bottomInset={composerBottomInset}
                   onChangeDraftMessage={props.onChangeDraftMessage}

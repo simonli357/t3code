@@ -396,9 +396,12 @@ it.effect(
         );
       yield* alpha.moves.request(input);
       yield* alpha.moves.drain();
-      expect(yield* alpha.moves.status({ requestId: input.requestId })).toMatchObject({
+      // The old copy learns where the live copy went, and stops claiming it once it returns.
+      expect(yield* alpha.moves.status({ threadId })).toMatchObject({
         state: "complete",
         error: null,
+        locked: true,
+        targetEnvironmentId: "beta",
       });
       const betaJob = (yield* getJob(beta))!;
       expect(betaJob.workspaceDirectory).toBe(NodePath.join(betaJob.root, "repo"));
@@ -414,6 +417,7 @@ it.effect(
         state: "complete",
         error: null,
       });
+      expect((yield* alpha.moves.status({ threadId })).locked).toBe(false);
       const alphaJob = (yield* getJob(alpha))!;
       expect(alphaJob.jobId).toBe(betaJob.jobId);
       expect(alphaJob.root).not.toBe(betaJob.root);
@@ -632,10 +636,15 @@ it.effect("keeps progress responsive and cancels during an in-flight file copy",
     yield* alpha.moves.request(input);
     const draining = yield* alpha.moves.drain().pipe(Effect.forkScoped);
     yield* Deferred.await(entered);
-    expect((yield* alpha.moves.status({ threadId })).state).toBe("copying");
-    expect((yield* alpha.moves.status({ requestId: input.requestId, cancel: true })).state).toBe(
-      "cancelled",
-    );
+    expect(yield* alpha.moves.status({ threadId })).toMatchObject({
+      state: "copying",
+      locked: true,
+      createdAt: expect.any(String),
+    });
+    expect(yield* alpha.moves.status({ requestId: input.requestId, cancel: true })).toMatchObject({
+      state: "cancelled",
+      locked: false,
+    });
     yield* Deferred.succeed(release, undefined);
     yield* Fiber.join(draining);
     expect(yield* alpha.moves.status({ requestId: input.requestId })).toMatchObject({

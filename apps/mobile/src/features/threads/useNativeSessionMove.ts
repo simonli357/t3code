@@ -24,7 +24,7 @@ const requestMove = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "native-session-move:request",
   tag: WS_METHODS.sessionMovesRequest,
 });
-const readMove = createEnvironmentRpcCommand(connectionAtomRuntime, {
+export const readMove = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "native-session-move:status",
   tag: WS_METHODS.sessionMovesStatus,
 });

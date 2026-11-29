@@ -44,9 +44,17 @@ export const SessionMoveResult = Schema.Struct({
   projectId: ProjectId,
   state: SessionMoveState,
   error: Schema.NullOr(Schema.String),
+  /** When the move was requested. Omitted by servers older than this field. */
+  createdAt: Schema.optional(IsoDateTime),
+  /** The move still holds the thread here: in flight, or moved away and not since moved back. */
+  locked: Schema.optional(Schema.Boolean),
   updatedAt: IsoDateTime,
 });
 export type SessionMoveResult = typeof SessionMoveResult.Type;
+
+/** Detail of the invariant that rejects writes to a thread a move holds; clients match on it. */
+export const SESSION_MOVE_LOCKED_MESSAGE =
+  "This session is moving or has moved to another computer";
 
 export class SessionMoveError extends Schema.TaggedError<SessionMoveError>()("SessionMoveError", {
   message: Schema.String,

@@ -61,6 +61,7 @@ import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
 import { type CodexArtifactTemplate } from "@t3tools/client-runtime/codex-artifact-templates";
 import { effectiveSnoozed, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import {
+  isSessionMoveLockedError,
   parseCodexFeedbackCommand,
   submitCodexFeedback,
   type CodexFeedbackSubmission,
@@ -405,6 +406,7 @@ import {
   ThreadErrorBanner,
 } from "./chat/ThreadErrorBanner";
 import type { ComposerBannerStackItem } from "./chat/ComposerBannerStack";
+import { useSessionMoveBanner } from "./chat/useSessionMoveBanner";
 import { ComposerSurface } from "./chat/ComposerSurface";
 import {
   hasAvailableCompactionProvider,
@@ -1932,6 +1934,8 @@ export default function ChatView(props: ChatViewProps) {
   // depend on which route is mounted.
   const isServerThread = activeServerThread !== null;
   const activeThread = activeServerThread ?? localDraftThread;
+  const sessionMove = useSessionMoveBanner(isServerThread ? routeThreadRef : null, environmentById);
+  const recheckSessionMove = sessionMove.recheck;
   const threadError = isServerThread
     ? (localServerError ?? activeServerThread?.session?.lastError ?? null)
     : localDraftError;
@@ -3927,6 +3931,11 @@ export default function ChatView(props: ChatViewProps) {
   const setThreadError = useCallback(
     (targetThreadId: ThreadId | null, error: string | null) => {
       if (!targetThreadId) return;
+      // A move holds this thread: the move banner explains it, not the raw invariant.
+      if (isSessionMoveLockedError(error)) {
+        recheckSessionMove();
+        return;
+      }
       const nextError = sanitizeThreadErrorMessage(error);
       const nextEntry: LocalThreadErrorEntry = { message: nextError, at: Date.now() };
       if (
@@ -3958,7 +3967,7 @@ export default function ChatView(props: ChatViewProps) {
         };
       });
     },
-    [activeServerThread, draftId, routeThreadKey, routeThreadRef],
+    [activeServerThread, draftId, recheckSessionMove, routeThreadKey, routeThreadRef],
   );
 
   const interruptContextRef = useRef({ activeThread, phase, setThreadError });
@@ -6533,11 +6542,13 @@ export default function ChatView(props: ChatViewProps) {
     const parkedThreadItems = parkedThreadBannerItem === null ? [] : [parkedThreadBannerItem];
     // The user asked for this one, so it leads the notice tier instead of trailing it.
     const usageLimitsItems = usageLimitsBanner === null ? [] : [usageLimitsBanner];
+    const sessionMoveItems = sessionMove.bannerItem === null ? [] : [sessionMove.bannerItem];
     const projectCloneItems = projectCloneBannerItem === null ? [] : [projectCloneBannerItem];
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
         ...feedbackBannerItems,
         ...usageLimitsItems,
+        ...sessionMoveItems,
         ...projectCloneItems,
         ...systemComposerBannerItems,
         ...backgroundLivenessItems,
@@ -6549,6 +6560,7 @@ export default function ChatView(props: ChatViewProps) {
     return [
       ...feedbackBannerItems,
       ...usageLimitsItems,
+      ...sessionMoveItems,
       ...projectCloneItems,
       ...systemComposerBannerItems,
       ...backgroundLivenessItems,
@@ -6604,6 +6616,7 @@ export default function ChatView(props: ChatViewProps) {
     parkedThreadBannerItem,
     projectCloneBannerItem,
     resumeCompactionBannerItem,
+    sessionMove.bannerItem,
     showBranchMismatchBanner,
     systemComposerBannerItems,
     usageLimitsBanner,
@@ -7390,6 +7403,16 @@ export default function ChatView(props: ChatViewProps) {
           ? "Resource checks are still running. You can choose a machine in the composer."
           : "No eligible machine has available resources. Choose a machine in the composer to override.",
       });
+      return;
+    }
+    if (sessionMove.notice) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "warning",
+          title: "Message not sent",
+          description: `${sessionMove.notice.title}. Your draft is kept.`,
+        }),
+      );
       return;
     }
     if (activeEnvironmentUnavailable) {
