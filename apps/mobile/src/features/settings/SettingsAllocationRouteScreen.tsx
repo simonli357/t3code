@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 
 import { Linking, Pressable, ScrollView, View, TextInput } from "react-native";
 
@@ -22,6 +29,8 @@ import {
   createAllocationCommands,
   allocationAccountOrder,
   allocationAccountRows,
+  allocationWorkerKey,
+  withAllocationWorkers,
   allocationOfflineMessage,
   allocationUsageLines,
   allocationAutosaveRules,
@@ -142,6 +151,10 @@ function AllocationEditor({ target }: { target: Target }) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   // A number as typed, while its field has the focus: "4." must stay "4." until it is "4.5".
   const [typed, setTyped] = useState<Readonly<Record<string, string>>>({});
+  // Workers switches as tapped, until each computer has stored its own.
+  const [workersSaving, setWorkersSaving] = useState<ReadonlyMap<string, boolean>>(new Map());
+  // Only the newest accounts read counts, so one from before a write cannot undo a switch.
+  const accountsRead = useRef(0);
   // Every change is stored as it is made; `saving` is what the screen shows and how far it got.
   const [store] = useState(() =>
     createAutosave<AllocationPolicy>({
@@ -174,7 +187,7 @@ function AllocationEditor({ target }: { target: Target }) {
   const snapshot = settings && {
     ...settings,
     policy: offline ? settings.policy : (saving.saved ?? settings.policy),
-    inventories: reported?.snapshot?.inventories ?? [],
+    inventories: withAllocationWorkers(reported?.snapshot?.inventories ?? [], workersSaving),
     runways: reported?.snapshot?.runways ?? settings.runways,
   };
 
@@ -198,9 +211,10 @@ function AllocationEditor({ target }: { target: Target }) {
           setOffline(undefined);
           setMessage("The computer that keeps these settings did not answer.");
         }
+        const reading = ++accountsRead.current;
         void execute({ environmentId, input: { _tag: "snapshot", part: "accounts" } }).then(
           (accounts) => {
-            if (!isActive()) return;
+            if (!isActive() || reading !== accountsRead.current) return;
             if (
               accounts._tag === "Success" &&
               (accounts.value.snapshot || accounts.value.offline)
@@ -358,12 +372,15 @@ function AllocationEditor({ target }: { target: Target }) {
           <Text>
             Workers on {instance.computer}
             {row.workers > 0 ? ` · ${row.workers} running` : ""}
+            {workersSaving.has(allocationWorkerKey(instance)) ? " · Saving…" : ""}
           </Text>
           <ThemedSwitch
             accessibilityLabel={`Available for workers: ${row.label} on ${instance.computer}`}
             value={instance.workersEnabled}
             disabled={busy || !editable}
             onValueChange={async (checked) => {
+              const switches = new Map([[allocationWorkerKey(instance), checked]]);
+              setWorkersSaving((current) => new Map([...current, ...switches]));
               setBusy(true);
               const result = await updateSettings({
                 environmentId: EnvironmentId.make(instance.environmentId),
@@ -383,7 +400,28 @@ function AllocationEditor({ target }: { target: Target }) {
                   },
                 },
               });
-              if (result._tag === "Success") await refresh();
+              const stored = result._tag === "Success";
+              if (stored) {
+                accountsRead.current++;
+                setReported((current) =>
+                  current?.snapshot
+                    ? {
+                        ...current,
+                        snapshot: {
+                          ...current.snapshot,
+                          inventories: withAllocationWorkers(
+                            current.snapshot.inventories,
+                            switches,
+                          ),
+                        },
+                      }
+                    : current,
+                );
+              }
+              setWorkersSaving(
+                (current) => new Map([...current].filter(([key]) => !switches.has(key))),
+              );
+              if (stored) await refresh();
               else {
                 setMessage(`Workers on ${instance.computer} for ${row.label}: not saved.`);
                 setBusy(false);

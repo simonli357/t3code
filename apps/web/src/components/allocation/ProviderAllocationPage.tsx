@@ -13,7 +13,9 @@ import {
   allocationAutosaveRules,
   allocationPolicyChanges,
   allocationSaveFailure,
+  allocationWorkerKey,
   createAllocationCommands,
+  withAllocationWorkers,
   type AllocationAccountRow,
 } from "@t3tools/client-runtime/state/provider-allocation";
 import { connectionAtomRuntime } from "../../connection/runtime";
@@ -81,13 +83,15 @@ function AllocationEditor({ environmentId }: { environmentId: EnvironmentId }) {
     }),
   );
   const saving = useSyncExternalStore(store.subscribe, store.getState);
+  // Workers switches as clicked, until each computer has stored its own.
+  const [workersSaving, setWorkersSaving] = useState<ReadonlyMap<string, boolean>>(new Map());
   // Leaving the page stores an edit that is still waiting.
   useEffect(() => () => store.flush(), [store]);
   const policy = offline ? settings?.policy : saving.policy;
   const snapshot = settings && {
     ...settings,
     policy: offline ? settings.policy : (saving.saved ?? settings.policy),
-    inventories: reported?.snapshot?.inventories ?? [],
+    inventories: withAllocationWorkers(reported?.snapshot?.inventories ?? [], workersSaving),
     runways: reported?.snapshot?.runways ?? settings.runways,
     notices: reported?.snapshot?.notices ?? [],
   };
@@ -222,6 +226,11 @@ function AllocationEditor({ environmentId }: { environmentId: EnvironmentId }) {
         else next.delete(row.key);
         return next;
       });
+    const switches = new Map(
+      row.members.map((member) => [allocationWorkerKey(member), enabled] as const),
+    );
+    setWorkersSaving((current) => new Map([...current, ...switches]));
+    failed(false);
     const results = await Promise.all(
       [...new Set(row.instances.map((instance) => instance.environmentId))].map((host) =>
         updateSettings({
@@ -241,8 +250,23 @@ function AllocationEditor({ environmentId }: { environmentId: EnvironmentId }) {
       ),
     );
     if (!mounted.current) return;
-    failed(!results.every((result) => result._tag === "Success"));
-    // Whatever was stored shows once every computer has reported again.
+    const stored = results.every((result) => result._tag === "Success");
+    // A stored switch stays as clicked while every computer reports again.
+    if (stored)
+      setReported((current) =>
+        current?.snapshot
+          ? {
+              ...current,
+              snapshot: {
+                ...current.snapshot,
+                inventories: withAllocationWorkers(current.snapshot.inventories, switches),
+              },
+            }
+          : current,
+      );
+    setWorkersSaving((current) => new Map([...current].filter(([key]) => !switches.has(key))));
+    failed(!stored);
+    // After a failure, whatever was stored shows once every computer has reported again.
     void readAccounts();
   };
   const editable = ready && snapshot?.authorityAvailable === true;
@@ -332,6 +356,7 @@ function AllocationEditor({ environmentId }: { environmentId: EnvironmentId }) {
               : none
           }
           workersNotSaved={workersNotSaved}
+          workersSaving={workersSaving}
           status={status}
           copied={Boolean(offline)}
           onEdit={store.edit}

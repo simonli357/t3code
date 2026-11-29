@@ -145,6 +145,24 @@ export function allocationAccountGroups(snapshot: AllocationSnapshot | null) {
   );
 }
 
+/** Names one account on one computer, for a workers switch that is still being stored. */
+export const allocationWorkerKey = (account: { environmentId: string; instanceId: string }) =>
+  JSON.stringify([account.environmentId, account.instanceId]);
+
+/** The reported computers with these workers switches, by `allocationWorkerKey`, applied. */
+export function withAllocationWorkers(
+  inventories: AllocationSnapshot["inventories"],
+  switches: ReadonlyMap<string, boolean>,
+): AllocationSnapshot["inventories"] {
+  return inventories.map((inventory) => ({
+    ...inventory,
+    accounts: inventory.accounts.map((account) => {
+      const enabled = switches.get(allocationWorkerKey(account));
+      return enabled === undefined ? account : { ...account, availableForWorkers: enabled };
+    }),
+  }));
+}
+
 /** "4 min", "3 h" or "2 d": how old a reading is. */
 export function allocationReadingAge(checkedAt: string, now: number): string {
   const minutes = Math.max(0, Math.round((now - Date.parse(checkedAt)) / 60_000));

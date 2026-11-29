@@ -563,6 +563,67 @@ describe("Provider allocation editor", () => {
     await act(async () => named("SL workers allowed").click());
     expect(section("Accounts").querySelector("li")?.textContent).toContain("Not saved");
   });
+  /** Settings writes wait for the test to answer them. */
+  function holdWorkerSaves() {
+    const previous = state.execute.getMockImplementation()!;
+    const writes: { disabled: unknown; answer: (tag: "Success" | "Failure") => Promise<void> }[] =
+      [];
+    state.execute.mockImplementation((arg) => {
+      if (!("patch" in arg.input)) return previous(arg);
+      let resolve!: (result: unknown) => void;
+      const result = new Promise((done) => (resolve = done));
+      writes.push({
+        disabled: arg.input.patch.workerDisabledInstanceIds,
+        answer: (tag) => act(async () => resolve({ _tag: tag, value: {} })),
+      });
+      return result;
+    });
+    return writes;
+  }
+  const workers = (account: string) =>
+    named(`${account} workers allowed`).getAttribute("aria-checked");
+  const row = (account: string) => named(`${account} workers allowed`).closest("li")!.textContent;
+  it("moves the Workers switch on the click and keeps it there once stored", async () => {
+    const writes = holdWorkerSaves();
+    await act(async () => named("SL workers allowed").click());
+    expect(workers("SL")).toBe("false");
+    expect(row("SL")).toContain("Saving…");
+    // A second click while it is being stored does nothing.
+    await act(async () => named("SL workers allowed").click());
+    expect([workers("SL"), writes.length]).toEqual(["false", 1]);
+    // A read from before the write is stored does not move it back.
+    await act(async () => button("Refresh").click());
+    expect(workers("SL")).toBe("false");
+    // Nor does the wait for every computer to report again.
+    const previous = state.execute.getMockImplementation()!;
+    state.execute.mockImplementation((arg) =>
+      arg.input.part === "accounts" ? new Promise(() => {}) : previous(arg),
+    );
+    await writes[0]!.answer("Success");
+    expect(workers("SL")).toBe("false");
+    expect(row("SL")).not.toContain("Saving…");
+    expect(row("SL")).not.toContain("Not saved");
+  });
+  it("puts the Workers switch back and says so when it could not be stored", async () => {
+    const writes = holdWorkerSaves();
+    await act(async () => named("SL workers allowed").click());
+    await writes[0]!.answer("Failure");
+    expect(workers("SL")).toBe("true");
+    expect(row("SL")).toContain("Not saved");
+    expect(row("SL")).not.toContain("Saving…");
+    // Trying again takes the note away while it is being stored.
+    await act(async () => named("SL workers allowed").click());
+    expect(workers("SL")).toBe("false");
+    expect(row("SL")).not.toContain("Not saved");
+  });
+  it("keeps a switch that is still saving when another one on the computer is stored", async () => {
+    await read(two);
+    const writes = holdWorkerSaves();
+    await act(async () => named("SL workers allowed").click());
+    await act(async () => named("AD workers allowed").click());
+    expect([workers("SL"), workers("AD")]).toEqual(["false", "false"]);
+    expect(writes.map((write) => write.disabled)).toEqual([["sl"], ["sl", "ad"]]);
+  });
   it("shows each limit's use, reset and an old reading, and offers the 5-hour cap only for Claude", async () => {
     expect(named("SL 5-hour cap")).toBeNull();
     vi.setSystemTime("2026-10-23T12:14:00.000Z");
