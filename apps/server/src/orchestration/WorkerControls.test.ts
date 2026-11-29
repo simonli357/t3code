@@ -4319,6 +4319,43 @@ it.effect("creates local and linked workers using the target host's real configu
   }).pipe(Effect.scoped),
 );
 
+it.effect("lists remote workers in creation order when the second description finishes first", () =>
+  Effect.gen(function* () {
+    const { alpha, beta, alphaWorkers } = yield* linkedPair;
+    const { owner } = yield* seed("list-alpha").pipe(Effect.provide(alpha));
+    yield* seed("list-beta").pipe(Effect.provide(beta));
+    const ids = [ThreadId.make("list-first"), ThreadId.make("list-second")];
+    for (const threadId of ids) {
+      yield* alphaWorkers.spawn(owner, {
+        threadId,
+        projectId: ProjectId.make("list-beta"),
+        title: threadId,
+        modelSelection: selections[0]!,
+        prompt: "Inspect the build",
+        environment: "beta",
+      });
+    }
+
+    const secondDescribed = yield* Deferred.make<void>();
+    const receive = peerHandlers.get("env-beta")!;
+    peerHandlers.set("env-beta", (from, request) => {
+      const response = receive(from, request);
+      if (
+        typeof request !== "object" ||
+        !request ||
+        !("op" in request) ||
+        request.op !== "describe"
+      )
+        return response;
+      return "workerThreadId" in request && request.workerThreadId === ids[0]
+        ? Deferred.await(secondDescribed).pipe(Effect.andThen(response))
+        : response.pipe(Effect.tap(() => Deferred.succeed(secondDescribed, undefined)));
+    });
+
+    expect((yield* alphaWorkers.list(owner)).map((worker) => worker.threadId)).toEqual(ids);
+  }).pipe(Effect.scoped),
+);
+
 it.effect("owns, steers and hears from a worker in a linked environment", () =>
   Effect.gen(function* () {
     const { alpha, beta, alphaWorkers, betaWorkers, alphaSnapshots, betaSnapshots, messages } =
