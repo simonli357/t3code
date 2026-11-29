@@ -129,6 +129,7 @@ type MoveRow = {
   input_json: string;
   manifest_json: string | null;
   error: string | null;
+  created_at: string;
   updated_at: string;
 };
 const decodeInput = Schema.decodeUnknownSync(Schema.fromJsonString(SessionMoveInput));
@@ -249,6 +250,8 @@ const make = Effect.gen(function* () {
       projectId: input.projectId,
       state: value.state,
       error: value.error,
+      createdAt: value.created_at,
+      locked: value.locked === 1,
       updatedAt: value.updated_at,
     };
   };

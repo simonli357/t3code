@@ -5,7 +5,11 @@ import type {
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts";
-import { OrchestrationCommand, SessionMoveError } from "@t3tools/contracts";
+import {
+  OrchestrationCommand,
+  SESSION_MOVE_LOCKED_MESSAGE,
+  SessionMoveError,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -221,7 +225,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           if (moving.length)
             return yield* new OrchestrationCommandInvariantError({
               commandType: envelope.command.type,
-              detail: `This session is moving or has moved to another computer (${moving[0]!.state}). Use the move receipt to continue or cancel the transfer.`,
+              detail: `${SESSION_MOVE_LOCKED_MESSAGE} (${moving[0]!.state}). Use the move receipt to continue or cancel the transfer.`,
             });
         }
 
