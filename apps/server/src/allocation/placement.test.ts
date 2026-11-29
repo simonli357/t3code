@@ -222,21 +222,31 @@ describe("placeWorker", () => {
     );
   });
 
-  it("reports memory pressure on a named computer using only measured alternatives with a checkout", () => {
+  it("says which computers are short of room, with a measured alternative that has a checkout", () => {
     const killed = { ...laptop, lastMemoryKillAt: minutesAgo(2) };
     const missing = { ...minibox, projects: [] };
     const held = place([killed, missing, studio], { named: "laptop" });
     expect(order(held)).toEqual(["laptop"]);
-    expect(held.notes).toEqual([
+    expect(held.short.get("laptop")).toBe(
       "laptop is short of memory (a session was killed for memory 2 min ago). studio has 18 GiB room.",
-    ]);
+    );
     expect(
-      place([{ ...killed, recentStarts: undefined }, studio], { named: "laptop" }).notes,
-    ).toEqual(held.notes);
-    expect(place([killed, missing], { named: "laptop" }).notes).toEqual([
+      place([{ ...killed, recentStarts: undefined }, studio], { named: "laptop" }).short,
+    ).toEqual(new Map([["laptop", held.short.get("laptop")]]));
+    expect(place([killed, missing], { named: "laptop" }).short.get("laptop")).toBe(
       "laptop is short of memory (a session was killed for memory 2 min ago). No other computer was confirmed to have room for this project.",
+    );
+    // Under the minimum, or no answer, is short too; a computer with room is not.
+    const full = computer("laptop", 15, 1, 4, 8);
+    const down = { ...minibox, complete: false };
+    expect([...place([full, down, studio]).short]).toEqual([
+      [
+        "laptop",
+        "laptop is short of memory (1 GiB room is below the 4 GiB minimum). studio has 18 GiB room.",
+      ],
+      ["minibox", "minibox did not answer, so its room is unknown. studio has 18 GiB room."],
     ]);
-    expect(place(three, { named: "laptop" }).notes).toEqual([]);
+    expect(place(three, { named: "laptop" }).short.size).toBe(0);
   });
 
   it("uses a named computer as given, by ID or label, whatever its numbers", () => {

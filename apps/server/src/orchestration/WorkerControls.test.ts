@@ -217,7 +217,7 @@ const allocationRegistry = Layer.mock(ProviderRegistry)({
     })),
   ),
 });
-// Allocation reads this computer's capacity only for placement advice; startup never needs it.
+// Allocation reads this computer's capacity to place starts and spawns; it has room for all of them.
 const computersStub = Layer.mock(Computers.Computers)({
   capacity: () =>
     Effect.succeed({
@@ -227,8 +227,8 @@ const computersStub = Layer.mock(Computers.Computers)({
         sampledAt: 0,
         cpuUtilization: 0.1,
         cpuCount: 8,
-        availableMemoryBytes: 8 * 2 ** 30,
-        totalMemoryBytes: 16 * 2 ** 30,
+        availableMemoryBytes: 64 * 2 ** 30,
+        totalMemoryBytes: 128 * 2 ** 30,
       },
       disks: [],
       workDisk: null,
@@ -3998,7 +3998,7 @@ it.effect(
       const numbers = yield* call("t3_recommend_computer", {});
       expect(numbers.isError).not.toBe(true);
       expect(numbers.structuredContent).toMatchObject({
-        computers: [{ environmentId: "env-local", reachable: true, memoryFreeGiB: 8 }],
+        computers: [{ environmentId: "env-local", reachable: true, memoryFreeGiB: 64 }],
         notes: [],
       });
       expect(encodeMcpResult(numbers)).not.toContain("recommendedEnvironmentId");
