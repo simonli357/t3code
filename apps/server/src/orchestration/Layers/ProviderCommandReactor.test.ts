@@ -180,6 +180,8 @@ describe("ProviderCommandReactor", () => {
     readonly threadModelSelection?: ModelSelection;
     readonly sessionModelSwitch?: "unsupported" | "in-session";
     readonly requiresNewThreadForModelChange?: boolean;
+    /** Model slugs the thread's account offers. */
+    readonly offeredModels?: ReadonlyArray<string>;
     readonly unreadableHistory?: boolean;
     readonly titleRegenerationCompletionDispatchFailures?: number;
     readonly titleRegenerationBeforeStart?: "one" | "two";
@@ -360,6 +362,8 @@ describe("ProviderCommandReactor", () => {
     const providerSnapshots = [
       {
         instanceId: modelSelection.instanceId,
+        driver: String(modelSelection.instanceId).startsWith("claude") ? "claudeAgent" : "codex",
+        models: (input?.offeredModels ?? []).map((slug) => ({ slug })),
         ...(input?.requiresNewThreadForModelChange === true
           ? { requiresNewThreadForModelChange: true }
           : {}),
@@ -3261,6 +3265,44 @@ describe("ProviderCommandReactor", () => {
         [{ id: "effort", value: "max" }],
       ),
     });
+  });
+
+  it("moves a thread on an older model to the newest one its account offers", async () => {
+    const instanceId = ProviderInstanceId.make("claudeAgent");
+    const harness = await createHarness({
+      threadModelSelection: createModelSelection(instanceId, "claude-fable-5-1", [
+        { id: "effort", value: "high" },
+      ]),
+      offeredModels: ["claude-opus-5-5", "claude-fable-5-2"],
+    });
+    const newest = createModelSelection(instanceId, "claude-fable-5-2", [
+      { id: "effort", value: "high" },
+    ]);
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-turn-start-older-model"),
+        threadId: ThreadId.make("thread-1"),
+        message: {
+          messageId: asMessageId("user-message-older-model"),
+          role: "user",
+          text: "continue",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "approval-required",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      }),
+    );
+
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    expect(harness.startSession.mock.calls[0]?.[1]).toMatchObject({ modelSelection: newest });
+    expect(harness.sendTurn.mock.calls[0]?.[0]).toMatchObject({ modelSelection: newest });
+    const readModel = await harness.readModel();
+    expect(
+      readModel.threads.find((thread) => thread.id === ThreadId.make("thread-1"))?.modelSelection,
+    ).toEqual(newest);
   });
 
   it("forwards claude fast mode options through session start and turn send", async () => {

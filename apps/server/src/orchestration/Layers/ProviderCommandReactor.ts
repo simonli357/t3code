@@ -64,6 +64,7 @@ import {
   resolveSourceControlWriterModelSelection,
   ServerSettingsService,
 } from "../../serverSettings.ts";
+import { resolveNewestModel } from "@t3tools/shared/model";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { VcsStatusBroadcaster } from "../../vcs/VcsStatusBroadcaster.ts";
 import { GitWorkflowService } from "../../git/GitWorkflowService.ts";
@@ -586,6 +587,32 @@ const make = Effect.gen(function* () {
       method: "thread.turn.start",
       detail: `Thread '${input.threadId}' cannot switch models after the conversation has started. Start a new thread to use '${requestedModelSelection.model}'.`,
     });
+  });
+
+  /**
+   * Accounts offer only the newest model of each family. A turn that names an older version,
+   * or runs on a thread still set to one, moves to the newest version and the thread records it.
+   */
+  const moveToNewestModel = Effect.fn("moveToNewestModel")(function* (
+    thread: { readonly id: ThreadId; readonly modelSelection: ModelSelection },
+    requested: ModelSelection | undefined,
+  ) {
+    const selection = requested ?? threadModelSelections.get(thread.id) ?? thread.modelSelection;
+    const provider = (yield* providerRegistry.getProviders).find(
+      (candidate) => candidate.instanceId === selection.instanceId,
+    );
+    const model = provider
+      ? resolveNewestModel(provider.driver, selection.model, provider.models)
+      : null;
+    if (model === null || model === selection.model) return requested;
+    const modelSelection = { ...selection, model };
+    yield* orchestrationEngine.dispatch({
+      type: "thread.meta.update",
+      commandId: yield* serverCommandId("newest-model"),
+      threadId: thread.id,
+      modelSelection,
+    });
+    return modelSelection;
   });
 
   const ensureSessionForThread = Effect.fn("ensureSessionForThread")(function* (
@@ -1621,25 +1648,26 @@ const make = Effect.gen(function* () {
       turnsAfterCompaction.set(event.payload.threadId, queued);
       return;
     }
-    const sendTurnRequest = yield* buildSendTurnRequestForThread({
-      threadId: event.payload.threadId,
-      messageId: event.payload.messageId,
-      messageText: projectComposerContextForProvider({
-        text: message.text,
-        records: message.context?.records ?? [],
-      }),
-      ...(message.attachments !== undefined ? { attachments: message.attachments } : {}),
-      ...(event.payload.modelSelection !== undefined
-        ? { modelSelection: event.payload.modelSelection }
-        : {}),
-      interactionMode: event.payload.interactionMode,
-      createdAt: event.payload.createdAt,
-      // Later turns must not reuse the current title as titleSeed. Only the
-      // first prompt seed should suppress a not-yet-renamed session title.
-      ...(!hasOtherUserMessages && event.payload.titleSeed !== undefined
-        ? { titleSeed: event.payload.titleSeed }
-        : {}),
-    }).pipe(
+    const sendTurnRequest = yield* moveToNewestModel(thread, event.payload.modelSelection).pipe(
+      Effect.flatMap((modelSelection) =>
+        buildSendTurnRequestForThread({
+          threadId: event.payload.threadId,
+          messageId: event.payload.messageId,
+          messageText: projectComposerContextForProvider({
+            text: message.text,
+            records: message.context?.records ?? [],
+          }),
+          ...(message.attachments !== undefined ? { attachments: message.attachments } : {}),
+          ...(modelSelection !== undefined ? { modelSelection } : {}),
+          interactionMode: event.payload.interactionMode,
+          createdAt: event.payload.createdAt,
+          // Later turns must not reuse the current title as titleSeed. Only the
+          // first prompt seed should suppress a not-yet-renamed session title.
+          ...(!hasOtherUserMessages && event.payload.titleSeed !== undefined
+            ? { titleSeed: event.payload.titleSeed }
+            : {}),
+        }),
+      ),
       Effect.asSome,
       Effect.catchCause((cause) => handleTurnStartFailure(cause).pipe(Effect.as(Option.none()))),
     );

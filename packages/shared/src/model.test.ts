@@ -15,6 +15,9 @@ import {
   getProviderOptionBooleanSelectionValue,
   getProviderOptionStringSelectionValue,
   normalizeModelSlug,
+  keepNewestModels,
+  resolveNewestModel,
+  resolveSelectableModel,
 } from "./model.ts";
 
 describe("normalizeModelSlug", () => {
@@ -70,6 +73,75 @@ const claudeCaps: ModelCapabilities = createModelCapabilities({
       currentValue: "1m",
     },
   ],
+});
+
+describe("newest models", () => {
+  const list = (...slugs: ReadonlyArray<string>) =>
+    slugs.map((slug) => ({ slug, isCustom: false as boolean }));
+  const slugs = (driver: string, ...offered: ReadonlyArray<string>) =>
+    keepNewestModels(driver, list(...offered)).map((model) => model.slug);
+
+  it("keeps the newest version of each Claude and Codex family", () => {
+    expect(
+      slugs(
+        "claudeAgent",
+        "claude-opus-5-5",
+        "claude-fable-5-1",
+        "claude-fable-5",
+        "claude-opus-5",
+        "claude-opus-4-8",
+        "claude-sonnet-5",
+        "claude-sonnet-5-5",
+        "claude-haiku-4-5",
+        "claude-fable-5-2",
+      ),
+    ).toEqual(["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5", "claude-fable-5-2"]);
+    expect(
+      slugs(
+        "codex",
+        "gpt-6.2-sol",
+        "gpt-6.1-terra",
+        "gpt-6.1-sol",
+        "gpt-6-sol",
+        "gpt-6-luna",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna",
+        "deepseek-flash",
+      ),
+    ).toEqual(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "deepseek-flash"]);
+  });
+
+  it("leaves other providers, custom models and unversioned models alone", () => {
+    expect(slugs("opencode", "gpt-5.5", "gpt-5.6")).toEqual(["gpt-5.5", "gpt-5.6"]);
+    expect(
+      keepNewestModels("claudeAgent", [
+        { slug: "claude-fable-5-1", isCustom: true },
+        { slug: "claude-fable-5-2", isCustom: false },
+      ]),
+    ).toHaveLength(2);
+  });
+
+  it("moves the default and drops the legacy mark with the older version", () => {
+    expect(
+      keepNewestModels("codex", [
+        { slug: "gpt-6.1-sol", isCustom: false, isDefault: true },
+        { slug: "gpt-6.2-sol", isCustom: false, isLegacy: true },
+      ]),
+    ).toEqual([{ slug: "gpt-6.2-sol", isCustom: false, isDefault: true }]);
+  });
+
+  it("resolves an older selection to the offered version of its family", () => {
+    const offered = [
+      { slug: "claude-opus-5-5", name: "Claude Opus 5.5" },
+      { slug: "claude-fable-5-2", name: "Claude Fable 5.2" },
+    ];
+    expect(resolveNewestModel("claudeAgent", "claude-fable-5-1", offered)).toBe("claude-fable-5-2");
+    expect(resolveNewestModel("claudeAgent", "claude-haiku-4-5", offered)).toBeNull();
+    expect(resolveNewestModel("opencode", "claude-fable-5-1", offered)).toBeNull();
+    expect(
+      resolveSelectableModel(ProviderDriverKind.make("claudeAgent"), "claude-opus-5", offered),
+    ).toBe("claude-opus-5-5");
+  });
 });
 
 describe("descriptor helpers", () => {

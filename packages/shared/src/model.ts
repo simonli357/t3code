@@ -304,6 +304,80 @@ export function isCodexAstraModel(slug: string): boolean {
   return /^gpt-\d+(\.\d+)?-astra$/.test(codexModelFamily(slug));
 }
 
+/** "claude-fable-5-2" is version 5.2 of "claude-fable"; "gpt-6.2-sol" is version 6.2 of "gpt-sol". */
+function splitModelVersion(slug: string) {
+  const parts = codexModelFamily(slug).split("-");
+  const isVersion = (part: string) => /^\d+(\.\d+)*$/.test(part);
+  return {
+    family: parts.filter((part) => !isVersion(part)).join("-"),
+    version: parts.filter(isVersion).flatMap((part) => part.split(".").map(Number)),
+  };
+}
+
+function compareModelVersions(left: ReadonlyArray<number>, right: ReadonlyArray<number>): number {
+  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
+    const difference = (left[index] ?? 0) - (right[index] ?? 0);
+    if (difference !== 0) return difference;
+  }
+  return 0;
+}
+
+/** Drivers whose accounts offer only the newest model of each family. */
+const offersNewestModelsOnly = (driver: string) => driver === "claudeAgent" || driver === "codex";
+
+/**
+ * Keep the newest built-in model of each family, so an older version cannot be chosen anywhere.
+ * What remains is current by definition, whatever the manifest last said. Custom models are the
+ * user's own and stay.
+ */
+export function keepNewestModels<
+  T extends {
+    readonly slug: string;
+    readonly isCustom: boolean;
+    readonly isDefault?: boolean | undefined;
+    readonly isLegacy?: boolean | undefined;
+  },
+>(driver: string, models: ReadonlyArray<T>): ReadonlyArray<T> {
+  if (!offersNewestModelsOnly(driver)) return models;
+  const newest = new Map<string, ReadonlyArray<number>>();
+  const defaultFamilies = new Set<string>();
+  for (const model of models) {
+    if (model.isCustom) continue;
+    const { family, version } = splitModelVersion(model.slug);
+    if (model.isDefault) defaultFamilies.add(family);
+    const known = newest.get(family);
+    if (!known || compareModelVersions(version, known) > 0) newest.set(family, version);
+  }
+  const kept = models.flatMap((model) => {
+    if (model.isCustom) return [model];
+    const { family, version } = splitModelVersion(model.slug);
+    if (compareModelVersions(version, newest.get(family) ?? []) < 0) return [];
+    const { isLegacy: _isLegacy, ...current } = model;
+    // The default moves with its family when the default itself was an older version.
+    return [(defaultFamilies.has(family) ? { ...current, isDefault: true } : current) as T];
+  });
+  return kept.length === models.length && !models.some((model) => !model.isCustom && model.isLegacy)
+    ? models
+    : kept;
+}
+
+/**
+ * The model an account offers in place of `slug`: itself when listed, otherwise the listed
+ * version of the same family, so a selection made before a newer version replaced it moves to
+ * that version instead of to an unrelated default.
+ */
+export function resolveNewestModel(
+  driver: string,
+  slug: string,
+  models: ReadonlyArray<{ readonly slug: string }>,
+): string | null {
+  if (models.some((model) => model.slug === slug)) return slug;
+  if (!offersNewestModelsOnly(driver)) return null;
+  const { family, version } = splitModelVersion(slug);
+  if (version.length === 0) return null;
+  return models.find((model) => splitModelVersion(model.slug).family === family)?.slug ?? null;
+}
+
 export function normalizeModelSlug(
   model: string | null | undefined,
   provider: ProviderDriverKind = DEFAULT_PROVIDER_DRIVER_KIND,
@@ -430,8 +504,7 @@ export function resolveSelectableModel(
     return null;
   }
 
-  const resolved = options.find((option) => option.slug === normalized);
-  return resolved ? resolved.slug : null;
+  return resolveNewestModel(provider, normalized, options);
 }
 
 /**
