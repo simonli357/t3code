@@ -22,7 +22,9 @@ export type PeerEnvironment = typeof PeerEnvironment.Type;
 const decodePeers = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ peers: Schema.Array(PeerEnvironment) })),
 );
-const decodeMessage = Schema.decodeUnknownOption(Schema.Struct({ message: Schema.String }));
+const decodeMessage = Schema.decodeUnknownOption(
+  Schema.Struct({ message: Schema.String, deletedThreadId: Schema.optional(Schema.String) }),
+);
 /** Secret holding `{ "peers": PeerEnvironment[] }`, written by `t3w peer link`. */
 export const PEER_SECRET = "peer-environments";
 export const PEER_ROUTE = "/api/peer/v1";
@@ -37,6 +39,8 @@ export class PeerUnavailable extends Schema.TaggedError<PeerUnavailable>()("Peer
 /** The peer answered and refused the request; retrying the same request will not help. */
 export class PeerRejected extends Schema.TaggedError<PeerRejected>()("PeerRejected", {
   message: Schema.String,
+  /** The peer refused because it deleted this thread. */
+  deletedThreadId: Schema.optional(Schema.String),
 }) {}
 
 export class PeerLinks extends Context.Service<
@@ -130,13 +134,14 @@ export const layer = Layer.effect(
             ),
           );
         if (response.status === 200) return response.body;
-        const detail = decodeMessage(response.body).pipe(
-          Option.map((body) => body.message),
-          Option.getOrElse(() => `HTTP ${response.status}`),
-        );
+        const body = Option.getOrUndefined(decodeMessage(response.body));
+        const detail = body?.message ?? `HTTP ${response.status}`;
         // 409 is a deliberate refusal; anything else (auth, 5xx) may recover later.
         return yield* response.status === 409
-          ? new PeerRejected({ message: `${label}: ${detail}` })
+          ? new PeerRejected({
+              message: `${label}: ${detail}`,
+              deletedThreadId: body?.deletedThreadId,
+            })
           : unavailable(detail);
       }),
     });

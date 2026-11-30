@@ -4054,7 +4054,13 @@ const environmentLayer = (environmentId: string) =>
             return handler && !offline.has(target)
               ? handler(environmentId, structuredClone(request)).pipe(
                   Effect.map((response) => structuredClone(response)),
-                  Effect.mapError((error) => new PeerRejected({ message: error.message })),
+                  Effect.mapError(
+                    (error) =>
+                      new PeerRejected({
+                        message: error.message,
+                        deletedThreadId: error.deletedThreadId,
+                      }),
+                  ),
                   Effect.flatMap((response) => {
                     const tag =
                       typeof request === "object" && request !== null && "_tag" in request
@@ -4548,6 +4554,83 @@ it.effect("routes a linked worker's reports to the master's handoff successor", 
         prompt: "Use the shared vault",
       })).requestId,
     ).toBe(`${worker}:key`);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("renews and keeps working when a linked computer deleted one of the workers", () =>
+  Effect.gen(function* () {
+    const { alpha, beta, alphaWorkers } = yield* linkedPair;
+    const { owner } = yield* seed("deleted-alpha").pipe(Effect.provide(alpha));
+    yield* seed("deleted-beta").pipe(Effect.provide(beta));
+    const [first, deleted, kept] = ["first", "deleted", "kept"].map((name) =>
+      ThreadId.make(`deleted-${name}-worker`),
+    );
+    for (const threadId of [first, deleted, kept])
+      yield* alphaWorkers.spawn(owner, {
+        threadId,
+        projectId: ProjectId.make("deleted-beta"),
+        title: threadId,
+        modelSelection: selections[0]!,
+        prompt: "Inspect the build",
+        environment: "beta",
+      });
+    // A settled-thread purge leaves only the thread.deleted event behind.
+    const purge = (threadId: ThreadId) =>
+      Effect.gen(function* () {
+        yield* (yield* OrchestrationEngineService).dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make(`purge-${threadId}`),
+          threadId,
+        });
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`DELETE FROM custom_workers WHERE thread_id = ${threadId}`;
+        yield* sql`DELETE FROM projection_threads WHERE thread_id = ${threadId}`;
+      }).pipe(Effect.provide(beta));
+    yield* purge(deleted);
+
+    // A server without this fix refused the deleted worker after renewing the first.
+    const receive = peerHandlers.get("env-beta")!;
+    let oldServer = true;
+    peerHandlers.set("env-beta", (from, request) =>
+      oldServer &&
+      typeof request === "object" &&
+      request !== null &&
+      "_tag" in request &&
+      request._tag === "organizationRenewChild" &&
+      "threadId" in request &&
+      request.threadId === deleted
+        ? Effect.fail(
+            new Workers.WorkerError({
+              message: `Thread ${deleted} no longer exists or is archived.`,
+            }),
+          )
+        : receive(from, request),
+    );
+    const successor = ThreadId.make("deleted-alpha-successor");
+    const renewal = {
+      threadId: successor,
+      title: "next_master",
+      modelSelection: selections[0]!,
+      prompt: "Take over the build work",
+    };
+    expect(yield* alphaWorkers.handoff(owner, renewal)).toMatchObject({ state: "error" });
+
+    // The identical retry completes once the executor says the worker was deleted.
+    oldServer = false;
+    yield* alphaWorkers.handoff(owner, renewal);
+    expect((yield* alphaWorkers.handoffStatus(owner, { threadId: successor })).state).toBe(
+      "completed",
+    );
+    expect((yield* alphaWorkers.list(successor)).map((worker) => worker.threadId)).toEqual([
+      first,
+      kept,
+    ]);
+
+    yield* purge(kept);
+    expect(
+      (yield* alphaWorkers.read(successor, { threadId: kept }).pipe(Effect.flip)).message,
+    ).toBe(`Thread ${kept} was deleted.`);
+    expect((yield* alphaWorkers.list(successor)).map((worker) => worker.threadId)).toEqual([first]);
   }).pipe(Effect.scoped),
 );
 

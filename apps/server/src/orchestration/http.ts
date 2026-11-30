@@ -111,9 +111,15 @@ export const orchestrationHttpApiLayer = HttpApiBuilder.group(
             return yield* moves
               .receive(args.payload.from, request)
               .pipe(Effect.mapError((error) => new PeerRequestError({ message: error.message })));
-          return yield* workers
-            .receive(args.payload.from, request)
-            .pipe(Effect.mapError((error) => new PeerRequestError({ message: error.message })));
+          return yield* workers.receive(args.payload.from, request).pipe(
+            Effect.mapError(
+              (error) =>
+                new PeerRequestError({
+                  message: error.message,
+                  deletedThreadId: error.deletedThreadId,
+                }),
+            ),
+          );
         }),
       )
       .handle(
