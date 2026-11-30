@@ -107,7 +107,9 @@ choice for each master and never opens a group because workers arrived or change
 status. The row shows how many workers need attention, are running, or are offline
 or unknown, so a closed group still tells you when something needs you. A worker you
 settle moves to the Settled shelf like any other settled thread and stops counting
-toward its master's workers; resuming it returns it to the group. A master with no
+toward its master's workers; resuming it returns it to the group. Settling a master
+settles its workers too, including those on linked computers; a worker with a running
+turn keeps working, and settling the master again once it finishes settles it. A master with no
 active workers shows no workers row. The conversation you have open always stays
 visible, and search lists matching workers on their own, each naming its master and
 computer.

@@ -484,7 +484,7 @@ export const PeerRequest = Schema.TaggedUnion({
   worker: {
     owner: PeerOwner,
     workerThreadId: ThreadId,
-    op: Schema.Literals(["describe", "read", "send", "wait", "control"]),
+    op: Schema.Literals(["describe", "read", "send", "wait", "control", "settle"]),
     input: Schema.Unknown,
     forwardedFrom: Schema.optional(Schema.String),
   },
@@ -2299,7 +2299,7 @@ const make = Effect.gen(function* () {
   const forward = Effect.fn(function* (
     owner: ThreadId,
     worker: Worker,
-    op: "describe" | "read" | "send" | "wait" | "control",
+    op: "describe" | "read" | "send" | "wait" | "control" | "settle",
     input: unknown,
     timeoutMs?: number,
   ) {
@@ -2778,6 +2778,39 @@ const make = Effect.gen(function* () {
   }, Effect.mapError(failure));
   const control = (owner: ThreadId, input: typeof ControlInput.Type) =>
     lock.withPermit(controlUnlocked(owner, input));
+  const settleWorker = Effect.fn(function* (id: string) {
+    const target = yield* thread(id);
+    if (target.archivedAt === null && target.settledOverride !== "settled")
+      yield* engine.dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make(`worker-settle:${yield* crypto.randomUUIDv4}`),
+        threadId: target.id,
+      });
+  });
+  // Settling a master settles its workers, on this computer and on linked ones.
+  // Each worker settled here settles its own workers the same way. A worker that
+  // cannot settle now (a running turn, an offline computer) stays as it is, and
+  // settling the master again retries it.
+  const settleWorkers = Effect.fn("WorkerControls.settleWorkers")(function* (owner: ThreadId) {
+    const workers = yield* sql<Worker>`SELECT * FROM custom_workers WHERE owner_id = ${owner}`;
+    yield* Effect.forEach(
+      workers,
+      (worker) =>
+        (worker.state === "remote"
+          ? forward(owner, worker, "settle", {})
+          : settleWorker(worker.thread_id)
+        ).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Worker not settled with its master", {
+              owner,
+              worker: worker.thread_id,
+              error: error.message,
+            }),
+          ),
+        ),
+      { concurrency: 8, discard: true },
+    );
+  });
   const retargetReports = Effect.fn(function* (
     ids: ReadonlyArray<string>,
     owners: ReadonlyArray<string>,
@@ -4553,6 +4586,9 @@ const make = Effect.gen(function* () {
             return yield* control(owner, yield* peerInput(decodeControlInput, request.input)).pipe(
               Effect.tap(() => kick()),
             );
+          case "settle":
+            yield* settleWorker(worker.thread_id);
+            return { settled: true };
         }
       }
     }
@@ -4602,6 +4638,20 @@ const make = Effect.gen(function* () {
               ? announceCommunicationChange()
               : Effect.void,
           ),
+        ),
+      ),
+      Effect.forkScoped,
+    );
+    // Automatic settlement is about one thread's own inactivity or pull request,
+    // so only a settle someone asked for reaches the workers.
+    yield* (yield* engine.subscribeDomainEvents).pipe(
+      Stream.filter(
+        (event) =>
+          event.type === "thread.settled" && !event.commandId?.startsWith("server:auto-settle:"),
+      ),
+      Stream.runForEach((event) =>
+        settleWorkers(ThreadId.make(event.aggregateId)).pipe(
+          Effect.catch((error) => Effect.logError("Settling a master's workers failed", error)),
         ),
       ),
       Effect.forkScoped,
