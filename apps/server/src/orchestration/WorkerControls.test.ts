@@ -4450,6 +4450,66 @@ it.effect("owns, steers and hears from a worker in a linked environment", () =>
   }).pipe(Effect.scoped),
 );
 
+it.effect("settling a master settles its idle workers here and in a linked environment", () =>
+  Effect.gen(function* () {
+    const { alpha, beta, alphaWorkers, betaWorkers, alphaSnapshots, betaSnapshots } =
+      yield* linkedPair;
+    const { owner, worker: local, input } = yield* seed("settle-alpha").pipe(Effect.provide(alpha));
+    yield* seed("settle-beta").pipe(Effect.provide(beta));
+    const remote = ThreadId.make("settle-remote-worker");
+    const busy = ThreadId.make("settle-busy-worker");
+    yield* alphaWorkers.spawn(owner, input);
+    for (const threadId of [remote, busy])
+      yield* alphaWorkers.spawn(owner, {
+        threadId,
+        projectId: ProjectId.make("settle-beta"),
+        title: `${threadId}_sol`,
+        modelSelection: selections[0]!,
+        prompt: "Measure the beta build",
+        environment: "beta",
+      });
+    yield* session(local, "running", "settle-local").pipe(Effect.provide(alpha));
+    yield* session(local, "ready", "settle-local-finished").pipe(Effect.provide(alpha));
+    yield* session(remote, "running", "settle-remote").pipe(Effect.provide(beta));
+    yield* session(remote, "ready", "settle-remote-finished").pipe(Effect.provide(beta));
+    yield* session(busy, "running", "settle-busy").pipe(Effect.provide(beta));
+    yield* alphaWorkers.start();
+    yield* betaWorkers.start();
+    const settled = (context: typeof alpha, threadId: ThreadId) =>
+      OrchestrationEngineService.pipe(
+        Effect.flatMap((engine) => engine.subscribeDomainEvents),
+        Effect.map(
+          Stream.filter(
+            (event) => event.type === "thread.settled" && event.payload.threadId === threadId,
+          ),
+        ),
+        Effect.provide(context),
+      );
+    const localSettled = yield* settled(alpha, local);
+    const remoteSettled = yield* settled(beta, remote);
+    yield* OrchestrationEngineService.pipe(
+      Effect.flatMap((engine) =>
+        engine.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make("settle-alpha-master"),
+          threadId: owner,
+        }),
+      ),
+      Effect.provide(alpha),
+    );
+    yield* Stream.runHead(localSettled);
+    yield* Stream.runHead(remoteSettled);
+    const override = (snapshots: typeof alphaSnapshots, id: ThreadId) =>
+      snapshots
+        .getThreadShellById(id)
+        .pipe(Effect.map((thread) => Option.getOrThrow(thread).settledOverride));
+    expect(yield* override(alphaSnapshots, local)).toBe("settled");
+    expect(yield* override(betaSnapshots, remote)).toBe("settled");
+    // A worker with a running turn keeps working under its settled master.
+    expect(yield* override(betaSnapshots, busy)).toBe(null);
+  }).pipe(Effect.scoped),
+);
+
 it.effect("adds each environment's working time to a linked worker's report", () =>
   Effect.gen(function* () {
     const { alpha, beta, alphaWorkers, betaWorkers, alphaSnapshots, messages } = yield* linkedPair;
