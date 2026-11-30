@@ -127,7 +127,7 @@ const handoff = Tool.make("t3_orchestrator_handoff", {
 });
 const handoffStatus = Tool.make("t3_orchestrator_handoff_status", {
   description:
-    "Inspect this master's durable successor handoff, including errors and transferred worker IDs. cancel=true cancels a queued or failed handoff before ownership transfer; any partially prepared session is retained without starting its assignment. It does not stop or delete sessions. Inspect the successor thread for actual startup or provider errors after ownership transfer.",
+    "Inspect this master's durable successor handoff, including errors and transferred worker IDs. cancel=true cancels a queued or failed handoff that has not completed, including one stuck after moving some workers: this master takes back every worker, on linked computers too, and any partially prepared successor is retained without starting its assignment. If cancel reports workers it could not check or return yet, call it again once their computer is reachable. It does not stop or delete sessions. Inspect the successor thread for actual startup or provider errors after ownership transfer.",
   parameters: Workers.HandoffStatusInput,
   success: Workers.HandoffResult,
   failure,

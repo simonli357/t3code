@@ -94,7 +94,9 @@ You can message a worker directly; its master sees a compact direct-input marker
 Renewing a master transfers its workers to the successor. A nested master keeps
 its parent, including a parent on another computer. Retry an interrupted renewal
 with the same successor; its durable intent preserves the parent and children
-without starting another conversation.
+without starting another conversation. To keep the original master instead, ask
+it to cancel the renewal: workers that already moved, including on other
+computers, return to it, and the successor never starts.
 
 Configure separate master and worker renewal limits in **Settings → General →
 Session renewal** (mobile: **Settings → Agent behavior**). A soft limit warns on
