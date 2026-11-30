@@ -51,6 +51,7 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import {
   WORKER_REVIEW_BLOCKED as REVIEW_BLOCKED,
   WORKER_REVIEW_DONE as REVIEW_DONE,
+  WORKER_REVIEW_NOTE as REVIEW_NOTE,
   describeInputRequest,
   formatPeerMessage,
 } from "@t3tools/shared/workerMessages";
@@ -154,8 +155,11 @@ export const ReclaimResult = Schema.Struct({
 export const ReportInput = Schema.Struct({
   /** Omitted, the server derives one from the assignment and the report's content. */
   clientRequestId: Schema.optional(TrimmedNonEmptyString),
-  /** `review` is finished work that needs the master's review or merge; it is delivered like `done`. */
-  outcome: Schema.Literals(["done", "review", "blocked"]),
+  /**
+   * `review` is finished work that needs the master's review or merge; it is delivered like `done`.
+   * `note` passes the master something to act on while the assignment stays open.
+   */
+  outcome: Schema.Literals(["done", "review", "blocked", "note"]),
   /** Who must act on a blocker. Defaults to the master. */
   needs: Schema.optional(Schema.Literals(["user", "master"])),
   /** New reports should stay within 300; a longer one is kept whole and clients clip what they show first. */
@@ -472,7 +476,7 @@ export const PeerRequest = Schema.TaggedUnion({
   deliver: {
     jobId: TrimmedNonEmptyString,
     deliveryId: Schema.optional(Schema.String),
-    kind: Schema.Literals(["message", "notice", "done", "blocked"]),
+    kind: Schema.Literals(["message", "notice", "done", "blocked", "note"]),
     senderThreadId: ThreadId,
     recipientThreadId: ThreadId,
     prompt: TrimmedNonEmptyString,
@@ -496,7 +500,7 @@ const CommunicationStatus = Schema.Struct({
 });
 const decodeCommunicationStatus = Schema.decodeUnknownSync(CommunicationStatus);
 const communicationRefusal = (remainingMs: number, pendingDelivery: boolean) =>
-  `Worker communication window: ${Math.ceil(remainingMs / 1000)} seconds remaining${pendingDelivery ? " after the queued assignment starts" : ""}. What would you do if you were the master or user? Make reasonable decisions within your authority, investigate alternatives, and continue. Report done only when the entire assignment is finished. Only an explicit t3_worker_report outcome done or review may pass during this window; blockers and requests for the user or master cannot pass.`;
+  `Worker communication window: ${Math.ceil(remainingMs / 1000)} seconds remaining${pendingDelivery ? " after the queued assignment starts" : ""}. What would you do if you were the master or user? Make reasonable decisions within your authority, investigate alternatives, and continue. Report done only when the entire assignment is finished. Only an explicit t3_worker_report outcome done or review, or a note that asks nothing, may pass during this window; blockers and requests for the user or master cannot pass.`;
 const decodePeerRequest = Schema.decodeUnknownSync(PeerRequest);
 const encodePeerRequest = Schema.encodeSync(PeerRequest);
 const decodeWorkerResult = Schema.decodeUnknownSync(WorkerResult);
@@ -871,7 +875,7 @@ const make = Effect.gen(function* () {
       yield* assertCommunicationAllowed(senderId);
       return yield* new WorkerError({
         message:
-          "Use t3_worker_report to report to your current master; the server chooses the recipient.",
+          'Use t3_worker_report to reach your current master; the server chooses the recipient. Outcome "note" passes something the master must act on, such as the user\'s decision, without ending your assignment.',
       });
     }
     return { sender, recipient };
@@ -953,7 +957,7 @@ const make = Effect.gen(function* () {
     const notices = yield* sql<{ pending: number; error: string | null }>`SELECT
       COALESCE(SUM(CASE WHEN state = 'queued' THEN 1 ELSE 0 END), 0) AS pending,
       MAX(CASE WHEN state = 'error' THEN error END) AS error
-      FROM custom_worker_jobs WHERE worker_id = ${worker.thread_id} AND kind IN ('notice', 'done', 'blocked')`;
+      FROM custom_worker_jobs WHERE worker_id = ${worker.thread_id} AND kind IN ('notice', 'done', 'blocked', 'note')`;
     const state =
       worker.state !== "ready"
         ? worker.state
@@ -1567,15 +1571,19 @@ const make = Effect.gen(function* () {
         return yield* new WorkerError({
           message: "This session is not a managed T3 worker; it has no master to report to.",
         });
-      // A review is finished work: it is stored and delivered as done.
-      const kind = input.outcome === "blocked" ? "blocked" : "done";
+      // A review is finished work: it is stored and delivered as done. A note is routed like
+      // the other reports but never counts as one, so the assignment stays open.
+      const kind = input.outcome === "review" ? "done" : input.outcome;
       const outcome =
         input.outcome === "done"
           ? "done"
           : input.outcome === "review"
             ? "done, needs review"
-            : `blocked, needs ${input.needs === "user" ? "the user" : "the master"}`;
-      const body = `\nWorker: ${workerId}\nOutcome: ${outcome}\n${input.summary}${input.evidence ? `\nEvidence: ${input.evidence}` : ""}\n\n${kind === "done" ? REVIEW_DONE : REVIEW_BLOCKED}`;
+            : input.outcome === "note"
+              ? "note, assignment continues"
+              : `blocked, needs ${input.needs === "user" ? "the user" : "the master"}`;
+      const review = kind === "done" ? REVIEW_DONE : kind === "note" ? REVIEW_NOTE : REVIEW_BLOCKED;
+      const body = `\nWorker: ${workerId}\nOutcome: ${outcome}\n${input.summary}${input.evidence ? `\nEvidence: ${input.evidence}` : ""}\n\n${review}`;
       let requestId = input.clientRequestId;
       if (!requestId) {
         // The same result for the same assignment is the same report, so a retry never duplicates it.
@@ -1747,7 +1755,7 @@ const make = Effect.gen(function* () {
     const remoteWorkers =
       yield* sql<Worker>`SELECT w.* FROM custom_workers w WHERE w.state = 'remote' AND EXISTS (
         SELECT 1 FROM custom_worker_jobs j WHERE j.state = 'queued'
-          AND ((j.worker_id = w.thread_id AND j.kind IN ('notice', 'done', 'blocked'))
+          AND ((j.worker_id = w.thread_id AND j.kind IN ('notice', 'done', 'blocked', 'note'))
             OR (j.id LIKE 'digest:%' AND instr(j.prompt, 'Worker: ' || w.thread_id || char(10)) > 0)))`;
     for (const record of remoteWorkers) {
       const refreshed = yield* Effect.gen(function* () {
@@ -1786,7 +1794,7 @@ const make = Effect.gen(function* () {
     const passAt = DateTime.toEpochMillis(yield* DateTime.now);
     const parked = Effect.fn(function* (job: Job) {
       if (
-        ["done", "blocked", "notice"].includes(job.kind) &&
+        ["done", "blocked", "notice", "note"].includes(job.kind) &&
         (yield* sql`SELECT 1 FROM custom_ownership_reservation`).length
       )
         return true;
@@ -1810,7 +1818,10 @@ const make = Effect.gen(function* () {
         (yield* sql<Job>`SELECT * FROM custom_worker_jobs WHERE id = ${listed.id} AND state = 'queued'`)[0];
       if (!job || blocked.has(job.target_id) || held.has(job.id)) continue;
 
-      if (staleReports.has(job.worker_id) && ["done", "blocked", "notice"].includes(job.kind))
+      if (
+        staleReports.has(job.worker_id) &&
+        ["done", "blocked", "notice", "note"].includes(job.kind)
+      )
         continue;
       if (yield* parked(job)) continue;
       const workers =
@@ -1953,7 +1964,7 @@ const make = Effect.gen(function* () {
                       : peerRef((yield* peers.localEnvironment).environmentId, job.id),
                   }
                 : {}),
-              kind: job.kind as "message" | "notice" | "done" | "blocked",
+              kind: job.kind as "message" | "notice" | "done" | "blocked" | "note",
               senderThreadId: ThreadId.make(job.worker_id),
               recipientThreadId: remote.threadId,
               prompt: job.prompt,
@@ -2835,11 +2846,11 @@ const make = Effect.gen(function* () {
       }
     }
     yield* sql`UPDATE custom_worker_jobs SET state = 'completed'
-      WHERE state = 'queued' AND kind IN ('notice', 'done', 'blocked') AND ${sql.in("worker_id", ids)}
+      WHERE state = 'queued' AND kind IN ('notice', 'done', 'blocked', 'note') AND ${sql.in("worker_id", ids)}
         AND EXISTS (SELECT 1 FROM orchestration_command_receipts r
           WHERE r.command_id = 'worker-job:' || custom_worker_jobs.id || ':' || custom_worker_jobs.attempt AND r.status = 'accepted')`;
     yield* sql`UPDATE custom_worker_jobs SET target_id = COALESCE(${owner}, worker_id), attempt = attempt + 1, dispatched_at = NULL
-      WHERE state = 'queued' AND kind IN ('notice', 'done', 'blocked') AND ${sql.in("worker_id", ids)}`;
+      WHERE state = 'queued' AND kind IN ('notice', 'done', 'blocked', 'note') AND ${sql.in("worker_id", ids)}`;
   });
   const queueOwnershipSync = Effect.fn(function* (ids: ReadonlyArray<string>) {
     if (!ids.length) return;
@@ -4058,10 +4069,10 @@ const make = Effect.gen(function* () {
               return;
             }
             // A receipt may have committed just before a restart, before queue state did.
-            yield* sql`UPDATE custom_worker_jobs SET state = 'completed' WHERE kind IN ('notice', 'done', 'blocked') AND state = 'queued'
+            yield* sql`UPDATE custom_worker_jobs SET state = 'completed' WHERE kind IN ('notice', 'done', 'blocked', 'note') AND state = 'queued'
             AND EXISTS (SELECT 1 FROM orchestration_command_receipts r WHERE r.command_id = 'worker-job:' || custom_worker_jobs.id || ':' || custom_worker_jobs.attempt AND r.status = 'accepted')`;
             yield* sql`UPDATE custom_worker_jobs SET target_id = ${row.thread_id}, attempt = attempt + 1, dispatched_at = NULL
-            WHERE target_id = ${row.owner_id} AND kind IN ('notice', 'done', 'blocked') AND state = 'queued'
+            WHERE target_id = ${row.owner_id} AND kind IN ('notice', 'done', 'blocked', 'note') AND state = 'queued'
             AND worker_id IN (SELECT thread_id FROM custom_workers WHERE owner_id = ${row.owner_id} AND thread_id != ${row.thread_id})`;
             yield* sql`UPDATE custom_workers SET owner_id = ${row.thread_id} WHERE owner_id = ${row.owner_id} AND thread_id != ${row.thread_id}`;
             for (const id of transferred)
