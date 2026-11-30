@@ -941,7 +941,7 @@ it.effect(
 );
 
 it.effect(
-  "moves a released remote worker while retaining its authority route for reassignment",
+  "moves a released remote worker, which its former master then reassigns on the new computer",
   () =>
     Effect.gen(function* () {
       const { alpha, beta, gamma, input } = yield* fixture;
@@ -981,9 +981,11 @@ it.effect(
         expectedOwnerThreadId: master,
         expectedRevision: 0,
       });
+      // The worker's computer decides the release and tells the former master's.
+      yield* alpha.workers.drain();
       expect(
         Option.getOrThrow(yield* alpha.snapshots.getThreadShellById(threadId)).organization,
-      ).toMatchObject({ owner: null, authorityEnvironmentId: "gamma" });
+      ).toMatchObject({ owner: null, authorityEnvironmentId: "alpha" });
       yield* alpha.moves.request(input);
       yield* alpha.moves.drain();
       expect(yield* alpha.moves.status({ requestId: input.requestId })).toMatchObject({
@@ -992,7 +994,7 @@ it.effect(
       });
       expect(
         Option.getOrThrow(yield* beta.snapshots.getThreadShellById(threadId)).organization,
-      ).toMatchObject({ owner: null, authorityEnvironmentId: "gamma" });
+      ).toMatchObject({ owner: null, authorityEnvironmentId: "beta" });
       yield* gamma.workers.changeOwnership({
         clientRequestId: "reassign-after-move",
         threadId,
@@ -1011,7 +1013,7 @@ it.effect(
   "native move after cross-computer transfer preserves the current master and report route",
   () =>
     Effect.gen(function* () {
-      const { alpha, beta, gamma, input } = yield* fixture;
+      const { alpha, beta, gamma, input, offline } = yield* fixture;
       const oldMaster = ThreadId.make("transfer-old-master");
       const master = ThreadId.make("transfer-current-master");
       for (const [host, id] of [
@@ -1067,14 +1069,13 @@ it.effect(
       ).toContain("not a worker owned");
       yield* alpha.workers.drain();
       expect((yield* gamma.workers.list(master))[0]?.environment).toBe("beta");
+      offline.add("alpha");
       yield* gamma.workers.control(master, { threadId, notifications: true });
       yield* beta.workers.report(threadId, {
         clientRequestId: "after-transfer-move",
         outcome: "blocked",
         summary: "Moved worker still reports to current master",
       });
-      yield* beta.workers.drain();
-      yield* alpha.workers.drain();
       yield* beta.workers.drain();
       yield* gamma.workers.drain();
       expect(

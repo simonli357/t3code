@@ -281,7 +281,11 @@ export const makeCoordination = Effect.gen(function* () {
         delete sourcePlan.environmentId;
         if (value.worker.owner_id === null && sourcePlan.authorityEnvironmentId === undefined)
           sourcePlan.authorityEnvironmentId = source;
-        if (sourcePlan.authorityEnvironmentId === local.environmentId) {
+        // The computer running a worker decides its ownership and sends its reports,
+        // so both follow the worker here instead of passing through the source.
+        else if (sourcePlan.authorityEnvironmentId === source)
+          sourcePlan.authorityEnvironmentId = local.environmentId;
+        else if (sourcePlan.authorityEnvironmentId === local.environmentId) {
           delete sourcePlan.authorityEnvironmentId;
           delete sourcePlan.authorityRevision;
         }
@@ -487,24 +491,31 @@ export const makeCoordination = Effect.gen(function* () {
     );
     if (state.worker) {
       const owner = state.worker.owner_id === null ? null : splitPeer(state.worker.owner_id);
-      const authority = plan(state.worker).authorityEnvironmentId ?? owner?.environment;
-      if (
-        typeof authority === "string" &&
-        authority !== destination &&
-        authority !== local.environmentId
-      )
-        yield* peers.call(authority, {
-          _tag: "sessionMove",
-          op: "relocate",
-          requestId,
-          relocation: {
-            kind: "execution",
-            workerId: threadId,
-            masterId: owner?.thread ?? null,
-            targetEnvironmentId: destination,
-            modelSelection: selection,
-          },
-        });
+      const { authorityEnvironmentId, organizationHosts } = plan(state.worker);
+      const relocate = (environment: unknown) =>
+        typeof environment === "string" &&
+        environment !== destination &&
+        environment !== local.environmentId
+          ? peers.call(environment, {
+              _tag: "sessionMove",
+              op: "relocate",
+              requestId,
+              relocation: {
+                kind: "execution",
+                workerId: threadId,
+                masterId: owner?.thread ?? null,
+                targetEnvironmentId: destination,
+                modelSelection: selection,
+              },
+            })
+          : Effect.void;
+      // The master's computer calls the worker directly, so it must learn the new
+      // computer, like an authority that an older record names. Other computers
+      // with a record of the worker, such as a former master's, are told if reachable.
+      const required = new Set([authorityEnvironmentId, owner?.environment]);
+      for (const environment of required) yield* relocate(environment);
+      for (const environment of Array.isArray(organizationHosts) ? organizationHosts : [])
+        if (!required.has(environment)) yield* relocate(environment).pipe(Effect.ignore);
       // When the owner is on the destination, it already restored its local owner
       // address. Retain the source copy only as a forwarding proxy for late calls.
       yield* putWorker({
