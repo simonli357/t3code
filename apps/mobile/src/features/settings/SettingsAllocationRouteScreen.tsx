@@ -299,7 +299,7 @@ function AllocationEditor({ target }: { target: Target }) {
         setTyped(({ [input.id]: _left, ...rest }) => rest);
         store.flush();
       }}
-      className={field}
+      className={input.editable === true ? field : `${field} opacity-50`}
     />
   );
   const rule = (item: Rule) => (
@@ -355,7 +355,7 @@ function AllocationEditor({ target }: { target: Target }) {
       {row.windows.map((w) => (
         <View key={w.id} className="flex-row gap-3">
           <Text className="flex-1">{w.label}</Text>
-          <Text className="font-semibold">{Math.round(w.usedPercent * 10) / 10}%</Text>
+          <Text className="font-semibold">{Math.round(w.usedPercent * 10) / 10}% used</Text>
           <Text className="w-28 text-foreground-muted">
             {w.resetIn ?? "no reset time"}
             {w.stale ? " · old" : ""}
@@ -447,7 +447,10 @@ function AllocationEditor({ target }: { target: Target }) {
         ? unsaved
         : null}
       <View className="flex-row items-center justify-between gap-3">
-        <Text className="flex-1">Daily goal</Text>
+        <View className="flex-1">
+          <Text>Daily goal</Text>
+          <Text className="text-foreground-muted">% of each weekly or monthly limit, a day</Text>
+        </View>
         {numberInput({
           id: `goal:${row.key}`,
           label: `Daily goal for ${row.label}`,
@@ -462,13 +465,20 @@ function AllocationEditor({ target }: { target: Target }) {
       {row.keys.some((key) => notSaved.has(`goal:${key}`)) ? unsaved : null}
       {row.fableMode !== null ? (
         <View className="flex-row items-center justify-between gap-3">
-          <Text className="flex-1">Fable goal</Text>
+          <View className="flex-1">
+            <Text>Fable goal</Text>
+            <Text className="text-foreground-muted">
+              {policy?.fableInStep
+                ? "Ignored while Keep Fable in step with weekly is on"
+                : "% of Fable weekly limit, a day"}
+            </Text>
+          </View>
           {numberInput({
             id: `fableGoal:${row.key}`,
             label: `Fable goal for ${row.label}`,
             value: row.fableGoal,
             placeholder: "Off",
-            editable: goalsEditable,
+            editable: goalsEditable && !policy?.fableInStep,
             onChange: (value) =>
               store.edit(
                 (current) => withAllocationAccountFableGoal(current, row, value),
@@ -483,9 +493,10 @@ function AllocationEditor({ target }: { target: Target }) {
         : null}
       {row.supportsCaps && row.cap ? (
         <Text className="text-foreground-muted">
-          Hard cap week {row.cap.weeklyPercent === null ? "off" : `${row.cap.weeklyPercent}%`}
+          Hard cap: all-models weekly{" "}
+          {row.cap.weeklyPercent === null ? "off" : `${row.cap.weeklyPercent}% used`}
           {row.driver === "claudeAgent"
-            ? ` · 5h ${row.cap.fiveHourPercent === null ? "off" : `${row.cap.fiveHourPercent}%`}`
+            ? ` · 5h session ${row.cap.fiveHourPercent === null ? "off" : `${row.cap.fiveHourPercent}% used`}`
             : ""}{" "}
           · stops{" "}
           {[row.cap.stopWorkers ? "workers" : "", row.cap.stopMasters ? "masters" : ""]
@@ -609,6 +620,9 @@ function AllocationEditor({ target }: { target: Target }) {
                 }
               />
             </View>
+            {policy.fableInStep ? (
+              <Text className="text-foreground-muted">On: Fable goals are ignored</Text>
+            ) : null}
             {notSaved.has("fableInStep") ? unsaved : null}
           </View>
           {fold("computer", "Computer for a new worker", () => COMPUTER_RULES.map(rule))}

@@ -53,6 +53,17 @@ export function allocationOfflineMessage(offline: NonNullable<AllocationResponse
   return `${offline.computer} did not answer at ${time(offline.checkedAt)}. ${copy} Editing resumes when it reconnects.`;
 }
 
+/** Beside a model's own weekly limit, the account-wide weekly one says that it is the other. */
+const allocationWindowLabel = (
+  window: AllocationAccount["windows"][number],
+  windows: readonly AllocationAccount["windows"][number][],
+) =>
+  window.kind === "weekly" &&
+  !window.models?.length &&
+  windows.some((other) => other.kind === "weekly" && other.models?.length)
+    ? `${window.label} · all models`
+    : window.label;
+
 /** Only the reported readings can be shown when there is no policy to rank accounts by. */
 export function allocationUsageLines(inventories: readonly AllocationInventory[]) {
   return inventories.flatMap((host) =>
@@ -61,7 +72,9 @@ export function allocationUsageLines(inventories: readonly AllocationInventory[]
       text: [
         host.environmentLabel ?? host.environmentId,
         account.label,
-        ...account.windows.map((w) => `${w.label} ${w.usedPoints}%`),
+        ...account.windows.map(
+          (w) => `${allocationWindowLabel(w, account.windows)} ${w.usedPoints}% used`,
+        ),
       ].join(" · "),
     })),
   );
@@ -244,7 +257,7 @@ export function allocationAccountRows(
               : null;
         return {
           id: window.id,
-          label: window.label,
+          label: allocationWindowLabel(window, [...newest.values()]),
           kind: window.kind,
           models: window.models ?? [],
           usedPercent: window.usedPoints,
@@ -270,9 +283,10 @@ export function allocationAccountRows(
             ...(measured?.goalPercent == null
               ? []
               : [
-                  `${fableGoal && allocationFableWindow(window) ? "Fable" : "daily"} goal allows ${Math.round(measured.goalPercent)}% by now`,
+                  // In step with weekly, the daily goal covers the Fable limit too.
+                  `${fableGoal && !policy.fableInStep && allocationFableWindow(window) ? "Fable" : "daily"} goal allows ${Math.round(measured.goalPercent)}% by now`,
                 ]),
-            ...(capPercent === null ? [] : [`hard cap ${capPercent}%`]),
+            ...(capPercent === null ? [] : [`hard cap at ${capPercent}% used`]),
           ].join(" · "),
         };
       }),

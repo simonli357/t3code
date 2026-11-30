@@ -399,6 +399,15 @@ describe("Provider allocation editor", () => {
     await pass();
     expect(saved.policy.fableAccounts).toEqual([key]);
     expect(named("SL Fable mode").getAttribute("aria-checked")).toBe("true");
+    // In step with weekly, a Fable goal does nothing, so it cannot be edited.
+    expect(field("SL Fable goal").disabled).toBe(false);
+    await act(() => named("Keep Fable in step with weekly").click());
+    await pass();
+    expect(field("SL Fable goal").disabled).toBe(true);
+    expect(field("SL daily goal").disabled).toBe(false);
+    await act(() => named("Keep Fable in step with weekly").click());
+    await pass();
+    expect(field("SL Fable goal").disabled).toBe(false);
   });
   it("holds a hard cap until its field is left and never sends one out of range", async () => {
     const saved = savePolicies();
@@ -650,7 +659,7 @@ describe("Provider allocation editor", () => {
     const row = section("Accounts").querySelector("li")!;
     // The line a glance needs: the limit, how much is used, and how long until it resets.
     const line = named("SL Weekly used").parentElement!;
-    expect(line.textContent).toMatch(/^Weekly42%in \d+d \d+h · old$/);
+    expect(line.textContent).toMatch(/^Weekly42% usedin \d+d \d+h · old$/);
     expect(line.dataset.hint).toBe("read 14 min ago");
     expect(named("SL Weekly used").getAttribute("aria-valuenow")).toBe("42");
     expect(field("SL 5-hour cap").value).toBe("");
@@ -702,7 +711,7 @@ describe("Provider allocation editor", () => {
       ],
     });
     const line = named("SL Weekly used").parentElement!;
-    expect(line.textContent).toBe("Weekly16%in 6d 18h");
+    expect(line.textContent).toBe("Weekly16% usedin 6d 18h");
     expect(line.dataset.hint).toBe(
       "read 1 min ago · holds about $1,603 (estimated) · daily goal allows 5% by now",
     );

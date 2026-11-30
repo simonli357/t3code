@@ -94,11 +94,11 @@ or replaces a Fable entry with the nearest available non-Fable rung, preferring 
 rung on a tie. Each account’s decision line shows both projections and its rung. A model or
 account pin keeps its usual behavior. Accounts without a Fable reading use the usual rules.
 
-The switch defaults to off. Turning it on suspends saved **Fable goals**. With it off, a
-Fable goal sets the daily target for the account’s Weekly · Fable limit. An unpinned model
-starts in Fable mode when it would finish at or behind that target and fits on the account.
-Otherwise the table entry applies. Without a Fable goal the account’s daily goal applies to
-the Fable limit.
+The switch defaults to off. Turning it on suspends saved **Fable goals**, and their fields
+cannot be edited. With it off, a Fable goal sets the daily target for the account’s
+Weekly · Fable limit. An unpinned model starts in Fable mode when it would finish at or behind
+that target and fits on the account. Otherwise the table entry applies. Without a Fable goal
+the account’s daily goal applies to the Fable limit.
 
 **Fable workers** is one switch. Turned off, no worker runs on a Fable model: a table entry or
 pin that names Fable starts from the nearest ladder model without it, and a running worker never
