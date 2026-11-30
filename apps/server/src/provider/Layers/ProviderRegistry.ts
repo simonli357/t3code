@@ -29,6 +29,7 @@ import {
   type ServerProvider,
   type ServerProviderUpdateState,
 } from "@t3tools/contracts";
+import { keepNewestModels } from "@t3tools/shared/model";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -385,7 +386,12 @@ export const ProviderRegistryLive = Layer.effect(
       manifest: ModelManifest.ModelManifestData,
     ) =>
       applyProviderCompatibility(
-        restrictDeepseekProvider(restrictClaudePlanModels(provider)),
+        restrictDeepseekProvider(
+          restrictClaudePlanModels({
+            ...provider,
+            models: keepNewestModels(provider.driver, provider.models),
+          }),
+        ),
         manifest.compatibility,
         ModelManifest.BUNDLED_MODEL_MANIFEST.compatibility,
       );
