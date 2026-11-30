@@ -90,6 +90,8 @@ export class WorkerError extends Schema.TaggedError<WorkerError>()("WorkerError"
   message: Schema.String,
   code: Schema.optional(Schema.String),
   successorThreadId: Schema.optional(ThreadId),
+  /** The thread this refusal is about was deleted, which a purge keeps on record. */
+  deletedThreadId: Schema.optional(Schema.String),
 }) {}
 export const SpawnInput = Schema.Struct({
   allocation: Schema.optional(
@@ -644,10 +646,19 @@ const make = Effect.gen(function* () {
     ...peerMessages.flatMap((job) => [job.worker_id, job.target_id]),
   ]);
   const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
+  // A deleted thread keeps its thread.deleted event through a purge. Naming it lets
+  // the master of a deleted worker on another computer stop tracking that worker.
+  const missing = Effect.fn(function* (id: string, message: string) {
+    const deleted = yield* sql`SELECT 1 FROM orchestration_events WHERE aggregate_kind = 'thread'
+      AND stream_id = ${id} AND event_type = 'thread.deleted' LIMIT 1`;
+    return yield* new WorkerError(
+      deleted.length ? { message: `Thread ${id} was deleted.`, deletedThreadId: id } : { message },
+    );
+  });
   const thread = Effect.fn(function* (id: string) {
     const result = yield* snapshots.getThreadShellById(ThreadId.make(id));
     if (Option.isNone(result))
-      return yield* new WorkerError({ message: `Thread ${id} no longer exists or is archived.` });
+      return yield* missing(id, `Thread ${id} no longer exists or is archived.`);
     return result.value;
   });
   // The executor owns both the clock and the live setting. Proxy/master settings
@@ -2243,9 +2254,15 @@ const make = Effect.gen(function* () {
       catch: () => new WorkerError({ message: "Invalid request from the linked environment." }),
     });
   const callPeer = (environmentId: string, request: typeof PeerRequest.Type, timeoutMs?: number) =>
-    peers
-      .call(environmentId, encodePeerRequest(request), timeoutMs)
-      .pipe(Effect.mapError((error) => new WorkerError({ message: error.message })));
+    peers.call(environmentId, encodePeerRequest(request), timeoutMs).pipe(
+      Effect.mapError(
+        (error) =>
+          new WorkerError({
+            message: error.message,
+            deletedThreadId: error._tag === "PeerRejected" ? error.deletedThreadId : undefined,
+          }),
+      ),
+    );
   /** A linked peer by label or ID; undefined when the name is this environment. */
   const resolvePeer = Effect.fn(function* (environment: string) {
     const local = yield* peers.localEnvironment;
@@ -2273,6 +2290,12 @@ const make = Effect.gen(function* () {
       yield* sql<Worker>`SELECT * FROM custom_workers WHERE thread_id = ${id} AND owner_id = ${owner} AND state = 'remote'`;
     return rows[0];
   });
+  // Its computer deleted the worker (a settled-thread purge or the user), so
+  // nothing is left to control or renew and the master stops tracking it.
+  const deletedRemotely = (worker: Worker) => (error: object) =>
+    "deletedThreadId" in error && error.deletedThreadId === worker.thread_id;
+  const forgetRemote = (worker: Worker) =>
+    sql`DELETE FROM custom_workers WHERE thread_id = ${worker.thread_id} AND state = 'remote'`;
   const forward = Effect.fn(function* (
     owner: ThreadId,
     worker: Worker,
@@ -2295,6 +2318,10 @@ const make = Effect.gen(function* () {
         input,
       },
       timeoutMs,
+    ).pipe(
+      Effect.catchIf(deletedRemotely(worker), (error) =>
+        forgetRemote(worker).pipe(Effect.andThen(Effect.fail(error))),
+      ),
     );
   });
   const asLocal = Effect.fn(function* (
@@ -2311,6 +2338,7 @@ const make = Effect.gen(function* () {
     return yield* forward(owner, worker, "describe", {}).pipe(
       Effect.flatMap(peerResult(decodeWorkerResult)),
       Effect.flatMap((result) => asLocal(owner, worker, result)),
+      Effect.catchIf(deletedRemotely(worker), () => Effect.succeed(undefined)),
       Effect.catch((error) =>
         peerLabel(plan.environmentId ?? "").pipe(
           Effect.map((environment): typeof WorkerResult.Type => ({
@@ -3908,7 +3936,7 @@ const make = Effect.gen(function* () {
             : undefined;
         const workers =
           yield* sql<Worker>`SELECT * FROM custom_workers WHERE owner_id = ${row.owner_id} AND thread_id != ${row.thread_id}`;
-        const transferred = workers.map((worker) => worker.thread_id);
+        const transferred: string[] = [];
         for (const child of workers) {
           const authority =
             child.state === "remote" ? decodePlan(child.plan_json).environmentId : local;
@@ -3921,7 +3949,13 @@ const make = Effect.gen(function* () {
                 successor: row.thread_id,
                 threadId: child.thread_id,
               })
-              .pipe(Effect.flatMap(peerResult(decodeOrganizationSnapshot)));
+              .pipe(
+                Effect.flatMap(peerResult(decodeOrganizationSnapshot)),
+                Effect.catchIf(deletedRemotely(child), () =>
+                  forgetRemote(child).pipe(Effect.as(undefined)),
+                ),
+              );
+            if (!updated) continue;
             yield* applyOrganization({
               snapshot: updated,
               owner: updated.owner,
@@ -3930,6 +3964,7 @@ const make = Effect.gen(function* () {
               revision: updated.revision,
             }).pipe(sql.withTransaction);
           }
+          transferred.push(child.thread_id);
         }
         // Refreshes the communication clock this successor inherits. A remote check
         // is a peer call, which must not wait inside the transaction.
@@ -4470,9 +4505,10 @@ const make = Effect.gen(function* () {
           yield* sql<Worker>`SELECT * FROM custom_workers WHERE thread_id = ${request.workerThreadId}`;
         let worker = rows[0];
         if (!worker)
-          return yield* new WorkerError({
-            message: `Thread ${request.workerThreadId} is not a worker owned from ${label}.`,
-          });
+          return yield* missing(
+            request.workerThreadId,
+            `Thread ${request.workerThreadId} is not a worker owned from ${label}.`,
+          );
         const plan = decodePlan(worker.plan_json);
         if (
           worker.state === "remote" &&

@@ -148,7 +148,11 @@ export class EnvironmentRequestInvalidError extends Schema.TaggedError<Environme
 /** A linked peer environment refused a worker or message request. */
 export class PeerRequestError extends Schema.TaggedError<PeerRequestError>()(
   "PeerRequestError",
-  { message: Schema.String },
+  {
+    message: Schema.String,
+    /** The refusal is because the peer deleted this thread. */
+    deletedThreadId: Schema.optional(Schema.String),
+  },
   { httpApiStatus: 409 },
 ) {
   [HttpServerRespondable.symbol]() {
