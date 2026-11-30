@@ -412,7 +412,7 @@ export const makeCoordination = Effect.gen(function* () {
           ];
         yield* sql`UPDATE custom_workers SET owner_id = ${nextOwner}, plan_json = ${encode(relocatedPlan)} WHERE thread_id = ${worker.thread_id}`;
         yield* sql`UPDATE custom_worker_jobs SET target_id = ${nextOwner} WHERE worker_id = ${worker.thread_id}
-        AND target_id = ${oldOwner} AND state = 'queued' AND kind IN ('notice', 'done', 'blocked')`;
+        AND target_id = ${oldOwner} AND state = 'queued' AND kind IN ('notice', 'done', 'blocked', 'note')`;
       } else {
         const current = plan(worker);
         if (
@@ -574,7 +574,7 @@ export const makeCoordination = Effect.gen(function* () {
     // Reports that arrived after capture are forwarded with their original receipt
     // identities. The destination deduplicates those against the imported receipts.
     yield* sql`UPDATE custom_worker_jobs SET target_id = ${peerRef(destination, threadId)}
-      WHERE target_id = ${threadId} AND kind IN ('notice', 'done', 'blocked') AND state = 'queued'`;
+      WHERE target_id = ${threadId} AND kind IN ('notice', 'done', 'blocked', 'note') AND state = 'queued'`;
   }, workers.withCoordinationLock);
   return { importState, relocate, finish, withLock: workers.withCoordinationLock };
 });

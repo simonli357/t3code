@@ -69,6 +69,7 @@ import { ServerProvider, TurnId } from "@t3tools/contracts";
 import {
   WORKER_REVIEW_BLOCKED,
   WORKER_REVIEW_DONE,
+  WORKER_REVIEW_NOTE,
   presentWorkerMessage,
 } from "@t3tools/shared/workerMessages";
 
@@ -3615,6 +3616,63 @@ it.layer(testLayer)("persistent workers", (it) => {
       expect(yield* texts(worker, "[T3 reminder]")).toHaveLength(1);
       expect(yield* texts(owner, "Reported after reminder.")).toHaveLength(1);
       expect(yield* texts(owner, "")).toHaveLength(1);
+    }),
+  );
+  it.effect("passes a note to the current master without ending the assignment", () =>
+    Effect.gen(function* () {
+      const service = yield* Workers.WorkerControls;
+      const snapshots = yield* ProjectionSnapshotQuery;
+      const settings = yield* Settings.ServerSettingsService;
+      const { owner, worker, input } = yield* seed("note-to-master");
+      yield* service.spawn(owner, input);
+      yield* session(worker, "running", "note-turn");
+      yield* service.drain();
+      // The user decides something in the worker early in its assignment, while the master's
+      // reports are paused, and the master is renewed before the note is delivered.
+      yield* service.control(owner, { threadId: worker, notifications: false });
+      const summary = "The user cut IN1.2 to four flights; drop the other runs from the plan.";
+      const note = yield* Effect.gen(function* () {
+        yield* settings.updateSettings({ workerCommunicationWindowMinutes: 15 });
+        expect(
+          (yield* service
+            .report(worker, { outcome: "blocked", summary: "Which flights should I keep?" })
+            .pipe(Effect.flip)).code,
+        ).toBe("worker_communication_window");
+        return yield* service.report(worker, { outcome: "note", summary });
+      }).pipe(
+        Effect.ensuring(
+          settings.updateSettings({ workerCommunicationWindowMinutes: 0 }).pipe(Effect.ignore),
+        ),
+      );
+      expect(note.held).toBe(true);
+      const successor = ThreadId.make("note-successor");
+      yield* service.handoff(owner, {
+        ...input,
+        threadId: successor,
+        title: "note_master_2",
+        prompt: "Continue the plan.",
+      });
+      yield* service.control(successor, { threadId: worker, notifications: true });
+      yield* service.drain();
+      expect(yield* texts(owner, summary)).toHaveLength(0);
+      const delivered = Option.getOrThrow(
+        yield* snapshots.getThreadDetailById(successor),
+      ).messages.filter((message) => message.text.includes(summary));
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0]!.text).toContain(
+        `Worker: ${worker}\nOutcome: note, assignment continues\n${summary}\n\n${WORKER_REVIEW_NOTE}`,
+      );
+      expect(presentWorkerMessage(delivered[0]!)).toMatchObject({
+        attention: false,
+        entries: [{ status: { label: "Note", attention: false }, text: summary }],
+      });
+      // The note is not the assignment's report, so ending the turn still draws the reminder.
+      yield* reply(worker, "note-turn", "Passed the decision on.");
+      yield* session(worker, "ready", "note-turn-end");
+      yield* service.drain();
+      yield* service.drain();
+      expect(yield* texts(worker, "[T3 reminder]")).toHaveLength(1);
+      expect((yield* service.list(successor))[0]!.latestRequest?.requestId).toBe(`spawn:${worker}`);
     }),
   );
   it.effect("tells the master once when a reminded worker still does not report", () =>

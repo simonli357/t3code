@@ -15,6 +15,7 @@ describe("buildRuntimeInstructions", () => {
     expect(instructions).toContain("mcp__t3-code__t3_worker_report");
     expect(instructions).toContain("ToolSearch");
     expect(instructions).toContain('"review" when the finished work needs');
+    expect(instructions).toContain('report outcome "note": it reaches your current master');
   });
 
   it("keeps known model and effort metadata on one line", () => {
