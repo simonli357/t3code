@@ -4622,9 +4622,9 @@ it.effect("renews and keeps working when a linked computer deleted one of the wo
     const { alpha, beta, alphaWorkers } = yield* linkedPair;
     const { owner } = yield* seed("deleted-alpha").pipe(Effect.provide(alpha));
     yield* seed("deleted-beta").pipe(Effect.provide(beta));
-    const [first, deleted, kept] = ["first", "deleted", "kept"].map((name) =>
-      ThreadId.make(`deleted-${name}-worker`),
-    );
+    const first = ThreadId.make("deleted-first-worker");
+    const deleted = ThreadId.make("deleted-deleted-worker");
+    const kept = ThreadId.make("deleted-kept-worker");
     for (const threadId of [first, deleted, kept])
       yield* alphaWorkers.spawn(owner, {
         threadId,
