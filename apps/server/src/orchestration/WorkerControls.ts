@@ -3525,19 +3525,54 @@ const make = Effect.gen(function* () {
     return plan.result;
   }, Effect.mapError(failure));
 
-  const handoffStatus = Effect.fn("WorkerControls.handoffStatus")(
-    function* (owner: ThreadId, input: typeof HandoffStatusInput.Type) {
-      const rows =
-        yield* sql<Handoff>`SELECT * FROM custom_orchestrator_handoffs WHERE thread_id = ${input.threadId} AND owner_id = ${owner}`;
-      if (!rows[0]) return yield* new WorkerError({ message: "Unknown handoff for this master." });
-      if (input.cancel) {
+  // A renewal can fail after linked computers moved some workers to the
+  // successor, and a lost reply leaves a moved worker recorded here under the
+  // old master. Each still owned by the successor returns through the same
+  // fenced change as the ownership editor; a repeated cancel retries the rest.
+  const returnRenewedWorkers = Effect.fn(function* (owner: ThreadId, successor: ThreadId) {
+    const local = (yield* peers.localEnvironment).environmentId;
+    const records = yield* sql<Worker>`SELECT * FROM custom_workers
+      WHERE owner_id = ${successor} OR (owner_id = ${owner} AND state = 'remote')`;
+    const unreturned: string[] = [];
+    for (const record of records)
+      yield* Effect.gen(function* () {
+        const current = yield* canonicalOrganization(ThreadId.make(record.thread_id));
+        if (current.owner?.environmentId !== local || current.owner.threadId !== successor) return;
+        yield* changeOwnership({
+          clientRequestId: `renewal-cancel:${successor}:${yield* crypto.randomUUIDv4}`,
+          threadId: current.threadId,
+          threadEnvironmentId: current.authority,
+          ownerThreadId: owner,
+          ownerEnvironmentId: local,
+          expectedOwnerThreadId: successor,
+          expectedOwnerEnvironmentId: local,
+          expectedRevision: current.revision,
+        });
+      }).pipe(
+        Effect.catchIf(deletedRemotely(record), () => forgetRemote(record)),
+        Effect.catch((cause) =>
+          Effect.sync(() => unreturned.push(`${record.thread_id}: ${failure(cause).message}`)),
+        ),
+      );
+    if (unreturned.length)
+      return yield* new WorkerError({
+        message: `The renewal is cancelled, but these workers could not be checked or returned yet. Cancel again to retry them.\n${unreturned.join("\n")}`,
+      });
+  });
+  const handoffStatus = Effect.fn("WorkerControls.handoffStatus")(function* (
+    owner: ThreadId,
+    input: typeof HandoffStatusInput.Type,
+  ) {
+    const rows =
+      yield* sql<Handoff>`SELECT * FROM custom_orchestrator_handoffs WHERE thread_id = ${input.threadId} AND owner_id = ${owner}`;
+    if (!rows[0]) return yield* new WorkerError({ message: "Unknown handoff for this master." });
+    if (input.cancel) {
+      // Waits out a drain pass, which lends the lock while it moves workers.
+      const row = yield* Effect.gen(function* () {
         yield* assertTopologyAvailable();
-        if (rows[0].ownership_started)
-          return yield* new WorkerError({
-            message:
-              "Renewal ownership coordination has started. Retry this renewal to recover its durable decision before another lifecycle action.",
-          });
-        if (!["queued", "error", "cancelled"].includes(rows[0].state))
+        const saved =
+          (yield* sql<Handoff>`SELECT * FROM custom_orchestrator_handoffs WHERE thread_id = ${input.threadId}`)[0]!;
+        if (!["queued", "error", "cancelled"].includes(saved.state))
           return yield* new WorkerError({
             message: "A completed ownership transfer cannot be cancelled.",
           });
@@ -3546,18 +3581,21 @@ const make = Effect.gen(function* () {
             yield* sql`UPDATE custom_worker_jobs SET state = 'cancelled' WHERE id = ${`spawn:${input.threadId}`} AND state = 'queued'`;
             yield* sql`DELETE FROM custom_workers WHERE thread_id = ${input.threadId} AND owner_id = ${owner}`;
             yield* sql`UPDATE custom_orchestrator_handoffs SET state = 'cancelled' WHERE thread_id = ${input.threadId}`;
+            // An automatic renewal stops instead of preparing this successor again.
+            yield* sql`UPDATE custom_session_renewals SET state = 'error', error = 'Renewal cancelled.'
+              WHERE thread_id = ${owner} AND successor_id = ${input.threadId}`;
           }),
         );
-      }
-      const current =
-        yield* sql<Handoff>`SELECT h.*, j.state AS startup_state, j.error AS startup_error
+        return saved;
+      }).pipe(lock.withPermit, passLock.withPermit);
+      if (row.ownership_started) yield* returnRenewedWorkers(owner, input.threadId);
+    }
+    const current =
+      yield* sql<Handoff>`SELECT h.*, j.state AS startup_state, j.error AS startup_error
           FROM custom_orchestrator_handoffs h LEFT JOIN custom_worker_jobs j ON j.id = 'handoff-start:' || h.thread_id
           WHERE h.thread_id = ${input.threadId}`;
-      return handoffResult(current[0]!);
-    },
-    lock.withPermit,
-    Effect.mapError(failure),
-  );
+    return handoffResult(current[0]!);
+  }, Effect.mapError(failure));
   const handoff = Effect.fn("WorkerControls.handoff")(
     function* (owner: ThreadId, input: typeof HandoffInput.Type) {
       yield* assertTopologyAvailable();

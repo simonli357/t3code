@@ -1157,6 +1157,35 @@ it.layer(testLayer)("persistent workers", (it) => {
         ).toBe("completed");
       }),
   );
+  it.effect("a cancelled automatic renewal is not prepared again", () =>
+    Effect.gen(function* () {
+      const service = yield* Workers.WorkerControls;
+      const sql = yield* SqlClient.SqlClient;
+      const { owner, input } = yield* seed("renewal-cancelled", 1);
+      yield* service.spawn(owner, input);
+      yield* workHistory(owner, "old", [3]);
+      yield* (yield* Settings.ServerSettingsService).updateSettings({
+        workerRenewal: { masterHardHours: 2, codexScale: 1 },
+      });
+      // Its handoff failed after the checkpoint.
+      const successor = ThreadId.make("renewal-cancelled-successor");
+      const checkpoint = `renewal:${owner}:checkpoint`;
+      yield* sql`INSERT INTO custom_session_renewals (thread_id, successor_id, checkpoint_id, state)
+        VALUES (${owner}, ${successor}, ${checkpoint}, 'handoff')`;
+      yield* sql`INSERT INTO custom_orchestrator_handoffs (thread_id, owner_id, plan_json, state, error)
+        VALUES (${successor}, ${owner}, '{}', 'error', 'Linked computer offline')`;
+      expect(
+        (yield* service.handoffStatus(owner, { threadId: successor, cancel: true })).state,
+      ).toBe("cancelled");
+      yield* service.drain();
+      expect(
+        yield* sql`SELECT 1 FROM orchestration_events WHERE command_id = ${checkpoint}`,
+      ).toHaveLength(0);
+      expect(
+        yield* sql`SELECT 1 FROM custom_orchestrator_handoffs WHERE owner_id = ${owner} AND state != 'cancelled'`,
+      ).toHaveLength(0);
+    }).pipe(Effect.ensuring(resetRenewalSettings)),
+  );
   it.effect("queued handoff cancellation preserves ownership and rejects another master", () =>
     Effect.gen(function* () {
       const service = yield* Workers.WorkerControls;
@@ -4691,6 +4720,110 @@ it.effect("renews and keeps working when a linked computer deleted one of the wo
       (yield* alphaWorkers.read(successor, { threadId: kept }).pipe(Effect.flip)).message,
     ).toBe(`Thread ${kept} was deleted.`);
     expect((yield* alphaWorkers.list(successor)).map((worker) => worker.threadId)).toEqual([first]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("cancelling a renewal that moved some linked workers gives them all back", () =>
+  Effect.gen(function* () {
+    const { alpha, beta, alphaWorkers, betaWorkers, alphaSnapshots, messages } = yield* linkedPair;
+    const { owner, source, input } = yield* seed("cancel-alpha").pipe(Effect.provide(alpha));
+    yield* seed("cancel-beta").pipe(Effect.provide(beta));
+    yield* alphaWorkers.spawn(owner, input);
+    // Renewal visits them in this order.
+    const moved = ThreadId.make("cancel-a-moved");
+    const lost = ThreadId.make("cancel-b-lost");
+    const untouched = ThreadId.make("cancel-c-untouched");
+    const deleted = ThreadId.make("cancel-d-deleted");
+    for (const threadId of [moved, lost, untouched, deleted])
+      yield* alphaWorkers.spawn(owner, {
+        threadId,
+        projectId: ProjectId.make("cancel-beta"),
+        title: threadId,
+        modelSelection: selections[0]!,
+        prompt: "Inspect the build",
+        environment: "beta",
+      });
+    // Beta moves the second worker to the successor, but its reply is lost.
+    const receive = peerHandlers.get("env-beta")!;
+    peerHandlers.set("env-beta", (from, request) =>
+      receive(from, request).pipe(
+        Effect.tap(() =>
+          typeof request === "object" &&
+          request !== null &&
+          "_tag" in request &&
+          request._tag === "organizationRenewChild" &&
+          "threadId" in request &&
+          request.threadId === lost
+            ? Effect.fail(new Workers.WorkerError({ message: "Response lost" }))
+            : Effect.void,
+        ),
+      ),
+    );
+    const successor = ThreadId.make("cancel-alpha-successor");
+    expect(
+      yield* alphaWorkers.handoff(owner, {
+        threadId: successor,
+        title: "next_master",
+        modelSelection: selections[0]!,
+        prompt: "Take over the build work",
+      }),
+    ).toMatchObject({ state: "error" });
+    peerHandlers.set("env-beta", receive);
+    for (const threadId of [moved, lost])
+      expect((yield* betaWorkers.readOwnership(threadId)).ownerThreadId).toBe(successor);
+    yield* Effect.gen(function* () {
+      yield* (yield* OrchestrationEngineService).dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("purge-cancel"),
+        threadId: deleted,
+      });
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`DELETE FROM custom_workers WHERE thread_id = ${deleted}`;
+      yield* sql`DELETE FROM projection_threads WHERE thread_id = ${deleted}`;
+    }).pipe(Effect.provide(beta));
+    const assign = (clientRequestId: string) =>
+      alphaWorkers.changeOwnership({
+        clientRequestId,
+        threadId: source,
+        ownerThreadId: owner,
+        expectedOwnerThreadId: null,
+        expectedRevision: 0,
+      });
+    expect((yield* assign("while-renewing").pipe(Effect.flip)).message).toContain(
+      "pending master renewal",
+    );
+
+    // Cancelling unblocks ownership changes at once; beta's workers return when it is reachable.
+    offline.add("env-beta");
+    expect(
+      (yield* alphaWorkers
+        .handoffStatus(owner, { threadId: successor, cancel: true })
+        .pipe(Effect.flip)).message,
+    ).toContain("Cancel again");
+    yield* assign("after-cancel");
+    offline.delete("env-beta");
+    expect(
+      (yield* alphaWorkers.handoffStatus(owner, { threadId: successor, cancel: true })).state,
+    ).toBe("cancelled");
+    for (const threadId of [moved, lost, untouched])
+      expect((yield* betaWorkers.readOwnership(threadId)).ownerThreadId).toBe(owner);
+    expect((yield* alphaWorkers.list(owner)).map((worker) => worker.threadId).sort()).toEqual(
+      [input.threadId, source, moved, lost, untouched].sort(),
+    );
+    expect(yield* alphaWorkers.list(successor)).toHaveLength(0);
+    yield* betaWorkers.report(lost, {
+      clientRequestId: "after-cancel",
+      outcome: "blocked",
+      summary: "Need the old master's decision",
+    });
+    yield* betaWorkers.drain();
+    yield* alphaWorkers.drain();
+    expect(
+      (yield* messages(alphaSnapshots, owner)).some((text) =>
+        text.includes("Need the old master's decision"),
+      ),
+    ).toBe(true);
+    expect(yield* messages(alphaSnapshots, successor)).toEqual([]);
   }).pipe(Effect.scoped),
 );
 
