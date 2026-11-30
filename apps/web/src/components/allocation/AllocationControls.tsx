@@ -53,7 +53,7 @@ const dollars = (value: number) =>
   `$${value >= 100 ? Math.round(value).toLocaleString() : value.toFixed(2)}`;
 /** One row of columns for the heading and every account, once the list is wide enough. */
 const columns =
-  "@min-[64rem]/accounts:grid @min-[64rem]/accounts:grid-cols-[4.5rem_minmax(7rem,1fr)_minmax(14.5rem,2fr)_6rem_4.5rem_4.5rem_4.5rem_11rem] @min-[64rem]/accounts:gap-x-3";
+  "@min-[64rem]/accounts:grid @min-[64rem]/accounts:grid-cols-[4.5rem_minmax(7rem,1fr)_minmax(14.5rem,2.5fr)_6rem_4.5rem_5rem_5rem_10.5rem] @min-[64rem]/accounts:gap-x-2";
 /** A control's name, where the heading row is not shown. */
 const caption = "text-xs text-muted-foreground @min-[64rem]/accounts:hidden";
 const divided = "[&>*+*]:border-t [&>*+*]:border-border/50";
@@ -62,10 +62,18 @@ const unsaved = <p className="text-xs text-destructive">Not saved</p>;
 const HINTS = {
   order: "Between accounts similarly behind their goal, the higher one is used.",
   fable: "Workers on this account run on Fable only.",
-  goal: "Share of the weekly limit to use each day. It only ranks accounts.",
+  goal: "Share of each weekly or monthly limit to use each day. A Fable goal in force replaces it on the Fable limit. It only ranks accounts.",
   fableGoal:
     "Share of the Fable weekly limit to use each day. Behind it, workers here run on Fable.",
-  cap: "Usage where the account takes no more work.",
+  fableInStep:
+    "Keep Fable in step with weekly is on, so Fable goals do nothing; the daily goal covers the Fable limit.",
+  cap: "Percent used at which the account takes no more work. Wk is the all-models weekly limit, 5h the 5-hour session. No cap applies to the Fable limit.",
+};
+/** What a column's percentages are of: under its name, or beside it without a heading row. */
+const BASIS = {
+  goal: "% of weekly or monthly",
+  fableGoal: "% of Fable weekly, a day",
+  cap: "% used: all-models weekly, 5h",
 };
 
 /** Blank is `undefined`: unset for an optional value, invalid for a required one. */
@@ -154,6 +162,7 @@ function AccountRow({
   place,
   snapshot,
   disabled,
+  fableInStep,
   notSaved,
   workersNotSaved,
   workersSaving,
@@ -162,6 +171,8 @@ function AccountRow({
   onWorkersChange,
 }: {
   row: AllocationAccountRow;
+  /** The server then ignores every Fable goal. */
+  fableInStep: boolean;
   /** Where the account stands in the preference order; absent for accounts that take no order. */
   place?: { index: number; count: number; move: (delta: -1 | 1) => void };
   snapshot: AllocationSnapshot | null;
@@ -262,7 +273,7 @@ function AccountRow({
           {place && notSaved.has("accountOrder") && unsaved}
         </div>
       </div>
-      <div className="grid min-w-0 flex-[2] basis-60 grid-cols-[minmax(0,5.5rem)_2.75rem_minmax(1.5rem,1fr)_auto] content-start items-center gap-x-2 gap-y-0.5 text-xs">
+      <div className="grid min-w-0 flex-[2] basis-80 grid-cols-[minmax(0,6.75rem)_4rem_minmax(1.5rem,1fr)_auto] content-start items-center gap-x-2 gap-y-0.5 text-xs">
         {row.windows.map((window) => (
           <Hinted
             key={window.id}
@@ -271,7 +282,7 @@ function AccountRow({
           >
             <span>{window.label}</span>
             <span className="text-right font-medium tabular-nums">
-              {Math.round(window.usedPercent * 10) / 10}%
+              {Math.round(window.usedPercent * 10) / 10}% used
             </span>
             <UsageMeter
               name={`${row.name} ${window.label} used`}
@@ -348,9 +359,9 @@ function AccountRow({
         </div>
         <div className="grid min-w-0 content-start gap-0.5">
           <div className="flex h-7 items-center gap-2">
-            <Hinted hint={HINTS.goal} render={<span className={cn(caption, HINT_MARK)} />}>
-              Daily goal
-            </Hinted>
+            <span className={caption}>
+              <Hinted hint={HINTS.goal}>Daily goal</Hinted> ({BASIS.goal})
+            </span>
             <NumberField
               name={`${row.name} daily goal`}
               unit="%"
@@ -376,9 +387,9 @@ function AccountRow({
         >
           {row.fableMode !== null && (
             <div className="flex h-7 items-center gap-2">
-              <Hinted hint={HINTS.fableGoal} render={<span className={cn(caption, HINT_MARK)} />}>
-                Fable goal
-              </Hinted>
+              <span className={caption}>
+                <Hinted hint={HINTS.fableGoal}>Fable goal</Hinted> ({BASIS.fableGoal})
+              </span>
               <NumberField
                 name={`${row.name} Fable goal`}
                 unit="%"
@@ -387,7 +398,7 @@ function AccountRow({
                 max={100}
                 step={0.5}
                 placeholder="Off"
-                disabled={goalsDisabled}
+                disabled={goalsDisabled || fableInStep}
                 onChange={(value) =>
                   onEdit(
                     (current) => withAllocationAccountFableGoal(current, row, value),
@@ -398,6 +409,11 @@ function AccountRow({
               />
             </div>
           )}
+          {row.fableMode !== null && fableInStep && (
+            <div className="text-xs text-muted-foreground">
+              <Hinted hint={HINTS.fableInStep}>ignored while in step</Hinted>
+            </div>
+          )}
           {row.fableMode !== null && failed("fableGoal") && unsaved}
         </div>
         <div className="grid min-w-0 content-start gap-0.5 text-xs">
@@ -405,9 +421,9 @@ function AccountRow({
             <>
               {/* A cap can stop running work, so a half-typed one is never stored. */}
               <div className="flex h-7 items-center gap-2 text-muted-foreground">
-                <Hinted hint={HINTS.cap} render={<span className={cn(caption, HINT_MARK)} />}>
-                  Hard cap
-                </Hinted>
+                <span className={caption}>
+                  <Hinted hint={HINTS.cap}>Hard cap</Hinted> ({BASIS.cap})
+                </span>
                 <label className="flex items-center gap-1">
                   Wk
                   <NumberField
@@ -691,6 +707,7 @@ export function AllocationControls({
           })}
       snapshot={snapshot}
       disabled={disabled}
+      fableInStep={policy.fableInStep === true}
       notSaved={notSaved}
       workersNotSaved={workersNotSaved}
       workersSaving={workersSaving}
@@ -745,12 +762,15 @@ export function AllocationControls({
                 ["Usage"],
                 ["Workers"],
                 ["Fable mode", HINTS.fable],
-                ["Daily goal", HINTS.goal],
-                ["Fable goal", HINTS.fableGoal],
-                ["Hard cap", HINTS.cap],
+                ["Daily goal", HINTS.goal, BASIS.goal],
+                ["Fable goal", HINTS.fableGoal, BASIS.fableGoal],
+                ["Hard cap", HINTS.cap, BASIS.cap],
               ] as const
-            ).map(([name, hint]) => (
-              <span key={name}>{hint ? <Hinted hint={hint}>{name}</Hinted> : name}</span>
+            ).map(([name, hint, basis]) => (
+              <span key={name}>
+                {hint ? <Hinted hint={hint}>{name}</Hinted> : name}
+                {basis && <span className="block">{basis}</span>}
+              </span>
             ))}
           </div>
           {ordered.length > 0 ? (
@@ -854,8 +874,10 @@ export function AllocationControls({
         </Rule>
         <Rule
           title="Keep Fable in step with weekly"
-          hint="compare projected weekly usage"
-          detail="Use Fable when its projected usage is at or below Weekly. When Fable is ahead, use the nearest non-Fable rung for a Fable table entry."
+          hint={
+            policy.fableInStep ? "on: Fable goals are ignored" : "compare projected weekly usage"
+          }
+          detail="Use Fable when the projected % used of its weekly limit is at or below that of the all-models weekly limit. When Fable is ahead, use the nearest non-Fable rung for a Fable table entry. While on, Fable goals are ignored."
           failed={notSaved.has("fableInStep")}
         >
           <Switch

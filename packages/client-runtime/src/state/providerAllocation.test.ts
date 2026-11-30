@@ -321,6 +321,17 @@ it("reads, sets and clears each login's Fable goal, stored per account like the 
     )[0]!.windows[0]!.detail;
   expect(detail(mine)).toContain("Fable goal allows 22% by now");
   expect(detail(base)).toContain("daily goal allows 22% by now");
+  // In step with weekly, the server ignores the Fable goal.
+  expect(detail({ ...mine, fableInStep: true })).toContain("daily goal allows 22% by now");
+  // Beside the Fable limit, the account-wide weekly one says which it is.
+  const { models: _fableOnly, ...accountWide } = window;
+  const both = {
+    ...fable,
+    windows: [...fable.windows, { ...accountWide, id: "seven_day", label: "Weekly" }],
+  };
+  expect(
+    allocationAccountRows(snapshot([both]), base, now)[0]!.windows.map((w) => w.label),
+  ).toEqual(["Weekly · Fable", "Weekly · all models"]);
 });
 
 it("switches Fable mode per Claude login, starting from the single switch stored before", () => {
@@ -570,7 +581,7 @@ it("gives each limit a short line with the rest behind it, and a notice only whe
       stale: false,
       capPercent: 10,
       detail:
-        "read 1 min ago · holds about $1,603 (estimated) · daily goal allows 5% by now · hard cap 10%",
+        "read 1 min ago · holds about $1,603 (estimated) · daily goal allows 5% by now · hard cap at 10% used",
     },
   ]);
   expect(row!.notice).toBe(stopped);
