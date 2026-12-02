@@ -56,7 +56,6 @@ export function allocationInventory(input: {
   measurements: UsageMeasurementsReport;
   quotaEvidence?: readonly QuotaEvidence[];
   request?: AllocationRequest;
-  workerDisabledInstanceIds?: readonly string[];
 }): AllocationInventory {
   const { environmentId, at, providers, threads, measurements, request } = input;
   const accounts: AllocationAccount[] = providers.map((p) => {
@@ -114,7 +113,6 @@ export function allocationInventory(input: {
       !failed &&
       !limits?.unavailable;
     return {
-      availableForWorkers: !input.workerDisabledInstanceIds?.includes(p.instanceId),
       retainHistory: measurements.monitoredInstanceIds.includes(p.instanceId),
       enabled: p.enabled,
       ...(p.auth.status === "unauthenticated" ? { signedOut: true } : {}),

@@ -845,27 +845,33 @@ describe("usable accounts", () => {
     expect(elsewhere.reasons[0]).toBe("Execution environment unavailable.");
   });
 
-  it("keeps a provider that is off, or closed to workers, out of worker starts only where it is set", () => {
-    const disabled = account("disabled", 10, { availableForWorkers: false, accountKey: "shared" });
-    const enabled = account("enabled", 10, { accountKey: "shared" });
-    const elsewhere = account("disabled", 10, { environmentId: "peer", accountKey: "shared" });
+  it("keeps a login the policy closes to workers out of worker starts on every computer", () => {
+    const off = account("off", 10, { accountKey: "shared" });
+    const on = account("on", 10, { accountKey: "other" });
+    const elsewhere = account("off", 10, { environmentId: "peer", accountKey: "shared" });
     const peer = inventory([elsewhere], { environmentId: "peer" });
-    const here = decide([], { inventories: [inventory([disabled, enabled]), peer] });
-    expect(here.selectedInstanceId).toBe("enabled");
-    expect(candidate(here, "disabled").eligible).toBe(false);
-    expect(candidate(here, "disabled").line).toContain("not usable");
+    const policy = { workersOffAccounts: [allocationPreferenceKey(off)] };
+    const here = decide([], { policy, inventories: [inventory([off, on]), peer] });
+    expect(here.selectedInstanceId).toBe("on");
+    expect(candidate(here, "off").eligible).toBe(false);
+    expect(candidate(here, "off").line).toContain("not usable");
+    // The same login on another computer is out too: one switch, not one per computer.
     expect(
       decide([], {
-        inventories: [inventory([disabled]), peer],
+        policy,
+        inventories: [inventory([off]), peer],
         request: { environmentId: "peer" },
-      }).selectedInstanceId,
-    ).toBe("disabled");
-    // A human session may still use it; a provider turned off is closed to everyone.
-    expect(decide([disabled], { request: { kind: "session" } }).selectedInstanceId).toBe(
-      "disabled",
-    );
+      }).outcome,
+    ).toBe("unavailable");
     expect(
-      decide([account("off", 10, { enabled: false })], { request: { kind: "session" } }).outcome,
+      decide([], { inventories: [inventory([off]), peer], request: { environmentId: "peer" } })
+        .selectedInstanceId,
+    ).toBe("off");
+    // A human session may still use it; a provider turned off is closed to everyone.
+    expect(decide([off], { policy, request: { kind: "session" } }).selectedInstanceId).toBe("off");
+    expect(
+      decide([account("disabled", 10, { enabled: false })], { request: { kind: "session" } })
+        .outcome,
     ).toBe("unavailable");
   });
 });

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import * as Cause from "effect/Cause";
 import {
   AllocationError,
+  allocationPreferenceKey,
   defaultAllocationPolicy,
   EnvironmentId,
   ProviderInstanceId,
@@ -552,86 +553,27 @@ describe("Provider allocation editor", () => {
     expect(field("Close-call margin").disabled).toBe(true);
     expect(field("SL weekly cap").disabled).toBe(false);
   });
-  it("turns workers off for an account on the computer that has it, and says when that fails", async () => {
-    const previous = state.execute.getMockImplementation()!;
-    const patches: unknown[] = [];
-    let stores = true;
-    state.execute.mockImplementation(async (arg) => {
-      if (!("patch" in arg.input)) return previous(arg);
-      patches.push(arg);
-      return stores ? { _tag: "Success", value: {} } : { _tag: "Failure" };
-    });
-    expect(named("SL workers allowed").getAttribute("aria-checked")).toBe("true");
-    await act(async () => named("SL workers allowed").click());
-    expect(patches).toEqual([
-      { environmentId: "host", input: { patch: { workerDisabledInstanceIds: ["sl"] } } },
-    ]);
-    expect(readCalls("policy")).toHaveLength(0);
-    expect(section("Accounts").textContent).not.toContain("Not saved");
-    stores = false;
-    await act(async () => named("SL workers allowed").click());
-    expect(section("Accounts").querySelector("li")?.textContent).toContain("Not saved");
-  });
-  /** Settings writes wait for the test to answer them. */
-  function holdWorkerSaves() {
-    const previous = state.execute.getMockImplementation()!;
-    const writes: { disabled: unknown; answer: (tag: "Success" | "Failure") => Promise<void> }[] =
-      [];
-    state.execute.mockImplementation((arg) => {
-      if (!("patch" in arg.input)) return previous(arg);
-      let resolve!: (result: unknown) => void;
-      const result = new Promise((done) => (resolve = done));
-      writes.push({
-        disabled: arg.input.patch.workerDisabledInstanceIds,
-        answer: (tag) => act(async () => resolve({ _tag: tag, value: {} })),
-      });
-      return result;
-    });
-    return writes;
-  }
-  const workers = (account: string) =>
-    named(`${account} workers allowed`).getAttribute("aria-checked");
-  const row = (account: string) => named(`${account} workers allowed`).closest("li")!.textContent;
-  it("moves the Workers switch on the click and keeps it there once stored", async () => {
-    const writes = holdWorkerSaves();
-    await act(async () => named("SL workers allowed").click());
-    expect(workers("SL")).toBe("false");
-    expect(row("SL")).toContain("Saving…");
-    // A second click while it is being stored does nothing.
-    await act(async () => named("SL workers allowed").click());
-    expect([workers("SL"), writes.length]).toEqual(["false", 1]);
-    // A read from before the write is stored does not move it back.
-    await act(async () => button("Refresh").click());
-    expect(workers("SL")).toBe("false");
-    // Nor does the wait for every computer to report again.
-    const previous = state.execute.getMockImplementation()!;
-    state.execute.mockImplementation((arg) =>
-      arg.input.part === "accounts" ? new Promise(() => {}) : previous(arg),
-    );
-    await writes[0]!.answer("Success");
-    expect(workers("SL")).toBe("false");
-    expect(row("SL")).not.toContain("Saving…");
-    expect(row("SL")).not.toContain("Not saved");
-  });
-  it("puts the Workers switch back and says so when it could not be stored", async () => {
-    const writes = holdWorkerSaves();
-    await act(async () => named("SL workers allowed").click());
-    await writes[0]!.answer("Failure");
+  it("stores the Workers switch as one value in the policy, for the login on every computer", async () => {
+    const saved = savePolicies(two);
+    await act(() => button("Refresh").click());
+    const workers = (account: string) =>
+      named(`${account} workers allowed`).getAttribute("aria-checked");
+    const key = (account: string) =>
+      allocationPreferenceKey(two.inventories[0]!.accounts.find((a) => a.label === account)!);
     expect(workers("SL")).toBe("true");
-    expect(row("SL")).toContain("Not saved");
-    expect(row("SL")).not.toContain("Saving…");
-    // Trying again takes the note away while it is being stored.
-    await act(async () => named("SL workers allowed").click());
+    await act(() => named("SL workers allowed").click());
+    await pass();
     expect(workers("SL")).toBe("false");
-    expect(row("SL")).not.toContain("Not saved");
-  });
-  it("keeps a switch that is still saving when another one on the computer is stored", async () => {
-    await read(two);
-    const writes = holdWorkerSaves();
-    await act(async () => named("SL workers allowed").click());
-    await act(async () => named("AD workers allowed").click());
-    expect([workers("SL"), workers("AD")]).toEqual(["false", "false"]);
-    expect(writes.map((write) => write.disabled)).toEqual([["sl"], ["sl", "ad"]]);
+    expect(saved.policy.workersOffAccounts).toEqual([key("SL")]);
+    await act(() => named("AD workers allowed").click());
+    await pass();
+    expect(saved.policy.workersOffAccounts).toEqual([key("SL"), key("AD")]);
+    await act(() => named("SL workers allowed").click());
+    await pass();
+    expect([workers("SL"), workers("AD")]).toEqual(["true", "false"]);
+    expect(saved.policy.workersOffAccounts).toEqual([key("AD")]);
+    // No computer's own settings are written.
+    expect(state.execute.mock.calls.filter(([arg]) => "patch" in arg.input)).toEqual([]);
   });
   it("shows each limit's use, reset and an old reading, and offers the 5-hour cap only for Claude", async () => {
     expect(named("SL 5-hour cap")).toBeNull();

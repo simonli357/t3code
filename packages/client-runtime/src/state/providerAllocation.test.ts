@@ -29,6 +29,7 @@ import {
   withAllocationAccountFableMode,
   withAllocationAccountGoal,
   withAllocationAccountMoved,
+  withAllocationAccountWorkers,
   withModelLadderEdit,
 } from "./providerAllocation.ts";
 const account = (
@@ -146,7 +147,7 @@ it("gives each login its live numbers: windows from the newest reading, workers 
       ],
     },
     { ...accounts[1]!, windows: [window(55, "2026-10-24T11:57:00.000Z")] },
-    { ...account("desk", "codex_biz", "BIZ", "biz"), availableForWorkers: false },
+    account("desk", "codex_biz", "BIZ", "biz"),
     { ...account("desk", "codex_off", "OFF", "off"), enabled: false },
     { ...account("desk", "grok", "Grok", null, "grok"), ...unsupported },
     { ...account("desk", "pi", "Pi", null, "pi"), ...unsupported },
@@ -165,8 +166,10 @@ it("gives each login its live numbers: windows from the newest reading, workers 
     })),
   };
   const pi = allocationAccountGroups(state).find((group) => group.label === "Pi")!;
+  const biz = allocationAccountGroups(state).find((group) => group.label === "BIZ")!;
   const policy = {
     ...defaultAllocationPolicy,
+    workersOffAccounts: [biz.key],
     accountCaps: [
       {
         key: pi.key,
@@ -202,13 +205,30 @@ it("gives each login its live numbers: windows from the newest reading, workers 
   ]);
   expect(sl.workers).toBe(2);
   expect(sl.workersEnabled).toBe(true);
-  expect(sl.instances).toEqual([
-    { environmentId: "rack2", computer: "rack2", instanceId: "codex", workersEnabled: true },
-    { environmentId: "desk", computer: "desk", instanceId: "codex_sl", workersEnabled: true },
-  ]);
-  const biz = rows.find((row) => row.label === "BIZ")!;
-  expect([biz.workers, biz.workersEnabled, biz.workersOffOn]).toEqual([0, false, ["desk"]]);
+  const bizRow = rows.find((row) => row.label === "BIZ")!;
+  expect([bizRow.workers, bizRow.workersEnabled]).toEqual([0, false]);
   expect(rows.find((row) => row.label === "Pi")?.cap?.weeklyPercent).toBe(80);
+});
+
+it("keeps one workers switch per login in the policy, on every computer that has it", () => {
+  const sl = allocationAccountRows(snapshot(), defaultAllocationPolicy, now).find(
+    (row) => row.label === "SL",
+  );
+  // SL is one login on three computers: one switch, one stored value.
+  expect(sl!.members.map((member) => member.environmentId)).toEqual(["rack2", "desk", "studio"]);
+  const other = "another login";
+  const off = withAllocationAccountWorkers(
+    { ...defaultAllocationPolicy, workersOffAccounts: [other] },
+    sl!,
+    false,
+  );
+  expect(off.workersOffAccounts).toEqual([other, sl!.key]);
+  expect(
+    allocationAccountRows(snapshot(), off, now).find((row) => row.label === "SL"),
+  ).toMatchObject({
+    workersEnabled: false,
+  });
+  expect(withAllocationAccountWorkers(off, sl!, true).workersOffAccounts).toEqual([other]);
 });
 
 it("orders logins by the policy, then the rest, and moves one up or down", () => {

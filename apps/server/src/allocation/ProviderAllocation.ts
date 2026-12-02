@@ -15,6 +15,7 @@ import {
   ASSIGNMENT_FINISHED,
   ASSIGNMENT_FINISHED_REASON,
   allocationPreferenceKey,
+  allocationWorkersOff,
   modelFallback,
   modelLadder,
   type AllocationLearned,
@@ -27,6 +28,7 @@ import {
   type ModelRoutingPolicy,
   type ModelRoutingRequest,
   type ProjectId,
+  type ProviderInstanceId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
@@ -194,6 +196,10 @@ export class ProviderAllocation extends Context.Service<
     readonly limited: (
       selection: Pick<ModelSelection, "instanceId" | "model">,
       kind?: AllocationRequest["kind"],
+    ) => Effect.Effect<boolean, AllocationError>;
+    /** True when the coordinator's policy keeps workers off this computer's account. */
+    readonly workersOff: (
+      instanceId: ProviderInstanceId,
     ) => Effect.Effect<boolean, AllocationError>;
     /** Reads the coordinator's policies, after applying `edit` when it changes anything. */
     readonly editPolicy: (
@@ -417,7 +423,6 @@ const make = Effect.gen(function* () {
       environmentId: local.environmentId,
       at: yield* now,
       providers: currentProviders,
-      workerDisabledInstanceIds: (yield* settings.getSettings).workerDisabledInstanceIds,
       threads,
       quotaEvidence,
       measurements: yield* measurements.read({ lookbackHours: 168, turnLimit: 1 }),
@@ -554,6 +559,18 @@ const make = Effect.gen(function* () {
         at,
       }).drainedUntil !== undefined
     );
+  }, Effect.mapError(unavailable));
+  const workersOff = Effect.fn("ProviderAllocation.workersOff")(function* (
+    instanceId: ProviderInstanceId,
+  ) {
+    const provider = (yield* providers.getProviders).find((p) => p.instanceId === instanceId);
+    if (!provider) return false;
+    return allocationWorkersOff((yield* policies).policy, {
+      driver: provider.driver,
+      accountKey: allocationIdentity(provider),
+      environmentId: local.environmentId,
+      instanceId,
+    });
   }, Effect.mapError(unavailable));
   /** This computer's finished turns and limit readings, for learning, on every account. */
   const evidence = Effect.gen(function* () {
@@ -1594,6 +1611,7 @@ const make = Effect.gen(function* () {
       changes.fableWorkers,
       changes.fableInStep,
       changes.fableAccounts,
+      changes.workersOffAccounts,
     ];
     const modelEdit = [changes.ladder, changes.fallback, changes.setCells];
     const edits = (values: readonly unknown[]) => values.some((value) => value !== undefined);
@@ -1639,6 +1657,7 @@ const make = Effect.gen(function* () {
   return ProviderAllocation.of({
     reroute,
     limited,
+    workersOff,
     execute,
     editPolicy,
     computers: computersReport,

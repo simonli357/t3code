@@ -535,6 +535,8 @@ export class WorkerControls extends Context.Service<
       owner: ThreadId,
       input: typeof RemoteSpawnInput.Type,
     ) => Effect.Effect<typeof WorkerResult.Type, WorkerError>;
+    /** Fails when the allocation policy keeps workers off this account. */
+    readonly checkWorkerAccount: (selection: ModelSelection) => Effect.Effect<void, WorkerError>;
     readonly list: (
       owner: ThreadId,
     ) => Effect.Effect<ReadonlyArray<typeof WorkerResult.Type>, WorkerError>;
@@ -1059,8 +1061,14 @@ const make = Effect.gen(function* () {
     const model = findCatalogModel(instance?.models ?? [], selection.model);
     return model ? { ...selection, model: model.slug } : selection;
   });
+  // The one switch is in the coordinator's allocation policy, whichever computer runs the worker.
   const checkWorkerAccount = Effect.fn(function* (selection: ModelSelection) {
-    if ((yield* settings.getSettings).workerDisabledInstanceIds.includes(selection.instanceId))
+    if (
+      Option.isSome(allocation) &&
+      (yield* allocation.value
+        .workersOff(selection.instanceId)
+        .pipe(Effect.mapError((error) => new WorkerError({ message: error.detail }))))
+    )
       return yield* new WorkerError({ message: WORKER_ACCOUNT_DISABLED_REASON });
   });
   const checkSuccessorAccount = Effect.fn(function* (owner: string, selection: ModelSelection) {
@@ -4732,6 +4740,7 @@ const make = Effect.gen(function* () {
   return WorkerControls.of({
     readOwnership,
     changeOwnership,
+    checkWorkerAccount,
     withCoordinationLock: (effect) =>
       assertTopologyAvailable().pipe(
         Effect.andThen(effect),

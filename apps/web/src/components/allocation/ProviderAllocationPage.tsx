@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
-  EnvironmentId,
+  type EnvironmentId,
   type AllocationPolicy,
   type AllocationOperation,
   type AllocationSnapshot,
@@ -13,10 +13,7 @@ import {
   allocationAutosaveRules,
   allocationPolicyChanges,
   allocationSaveFailure,
-  allocationWorkerKey,
   createAllocationCommands,
-  withAllocationWorkers,
-  type AllocationAccountRow,
 } from "@t3tools/client-runtime/state/provider-allocation";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -28,7 +25,6 @@ import { FoldedSettingsSection } from "../settings/FoldedSettingsSection";
 import { ITEM_ROW_CLASSNAME } from "../settings/itemRows";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
-import { serverEnvironment } from "../../state/server";
 
 const commands = createAllocationCommands(connectionAtomRuntime);
 const field =
@@ -41,7 +37,6 @@ export function ProviderAllocationPage({ environmentId }: { environmentId: Envir
 
 function AllocationEditor({ environmentId }: { environmentId: EnvironmentId }) {
   const execute = useAtomCommand(commands.execute, { reportFailure: false });
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
   const connection = useEnvironment(environmentId)?.connection.phase ?? "offline";
   const [connectionState, setConnectionState] = useState({ phase: connection, epoch: 0 });
   if (connectionState.phase !== connection)
@@ -83,15 +78,13 @@ function AllocationEditor({ environmentId }: { environmentId: EnvironmentId }) {
     }),
   );
   const saving = useSyncExternalStore(store.subscribe, store.getState);
-  // Workers switches as clicked, until each computer has stored its own.
-  const [workersSaving, setWorkersSaving] = useState<ReadonlyMap<string, boolean>>(new Map());
   // Leaving the page stores an edit that is still waiting.
   useEffect(() => () => store.flush(), [store]);
   const policy = offline ? settings?.policy : saving.policy;
   const snapshot = settings && {
     ...settings,
     policy: offline ? settings.policy : (saving.saved ?? settings.policy),
-    inventories: withAllocationWorkers(reported?.snapshot?.inventories ?? [], workersSaving),
+    inventories: reported?.snapshot?.inventories ?? [],
     runways: reported?.snapshot?.runways ?? settings.runways,
     notices: reported?.snapshot?.notices ?? [],
   };
@@ -105,7 +98,6 @@ function AllocationEditor({ environmentId }: { environmentId: EnvironmentId }) {
       failedEpoch !== connectionState.epoch);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [workersNotSaved, setWorkersNotSaved] = useState(none);
   const [coordinator, setCoordinator] = useState<string>(environmentId);
   const [connections, setConnections] = useState<AllocationResponse["connections"]>();
   const call = async (operation: AllocationOperation) => {
@@ -217,58 +209,6 @@ function AllocationEditor({ environmentId }: { environmentId: EnvironmentId }) {
   const keeper = coordinatorChoices.find(
     (choice) => choice.environmentId === connections?.coordinatorEnvironmentId,
   );
-  /** Each computer keeps its own list of accounts that workers may not use. */
-  const setWorkers = async (row: AllocationAccountRow, enabled: boolean) => {
-    const failed = (value: boolean) =>
-      setWorkersNotSaved((current) => {
-        const next = new Set(current);
-        if (value) next.add(row.key);
-        else next.delete(row.key);
-        return next;
-      });
-    const switches = new Map(
-      row.members.map((member) => [allocationWorkerKey(member), enabled] as const),
-    );
-    setWorkersSaving((current) => new Map([...current, ...switches]));
-    failed(false);
-    const results = await Promise.all(
-      [...new Set(row.instances.map((instance) => instance.environmentId))].map((host) =>
-        updateSettings({
-          environmentId: EnvironmentId.make(host),
-          input: {
-            patch: {
-              workerDisabledInstanceIds: (
-                snapshot?.inventories.find((i) => i.environmentId === host)?.accounts ?? []
-              )
-                .filter((account) =>
-                  row.members.includes(account) ? !enabled : account.availableForWorkers === false,
-                )
-                .map((account) => account.instanceId),
-            },
-          },
-        }),
-      ),
-    );
-    if (!mounted.current) return;
-    const stored = results.every((result) => result._tag === "Success");
-    // A stored switch stays as clicked while every computer reports again.
-    if (stored)
-      setReported((current) =>
-        current?.snapshot
-          ? {
-              ...current,
-              snapshot: {
-                ...current.snapshot,
-                inventories: withAllocationWorkers(current.snapshot.inventories, switches),
-              },
-            }
-          : current,
-      );
-    setWorkersSaving((current) => new Map([...current].filter(([key]) => !switches.has(key))));
-    failed(!stored);
-    // After a failure, whatever was stored shows once every computer has reported again.
-    void readAccounts();
-  };
   const editable = ready && snapshot?.authorityAvailable === true;
   const stuck = saving.phase === "failed" || saving.phase === "conflict";
   const status = (
@@ -355,13 +295,10 @@ function AllocationEditor({ environmentId }: { environmentId: EnvironmentId }) {
               ? allocationPolicyChanges(saving.saved, saving.policy)
               : none
           }
-          workersNotSaved={workersNotSaved}
-          workersSaving={workersSaving}
           status={status}
           copied={Boolean(offline)}
           onEdit={store.edit}
           onFlush={store.flush}
-          onWorkersChange={(row, enabled) => void setWorkers(row, enabled)}
         />
       ) : (
         <SettingsSection title="Accounts" headerAction={status}>

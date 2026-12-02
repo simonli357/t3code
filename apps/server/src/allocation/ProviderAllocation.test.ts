@@ -3097,11 +3097,10 @@ it.effect(
     const f = fixture();
     return Effect.gen(function* () {
       const { allocation, assignments } = yield* f.setup;
-      const settings = yield* Settings.ServerSettingsService;
-      expect((yield* settings.getSettings).workerDisabledInstanceIds).toEqual([]);
+      expect((yield* allocation.editPolicy({})).workersOffAccounts).toEqual([]);
       const preview = () => allocation.execute({ _tag: "preview", request: startInput.request });
       expect((yield* preview()).result?.decision.selectedInstanceId).toBe(provider.instanceId);
-      yield* settings.updateSettings({ workerDisabledInstanceIds: [provider.instanceId] });
+      yield* allocation.editPolicy({ workersOffAccounts: [provider.instanceId] });
       const disabled = (yield* preview()).result!.decision;
       expect(disabled.selectedInstanceId).toBeNull();
       expect(disabled.candidates[0]).toMatchObject({
@@ -3133,7 +3132,6 @@ it.effect(
     return Effect.gen(function* () {
       const { allocation } = yield* f.setup;
       yield* roomy;
-      const settings = yield* Settings.ServerSettingsService;
       const selection = { instanceId: provider.instanceId, model: "astra", options: [] };
       const spare = {
         ...provider,
@@ -3146,52 +3144,70 @@ it.effect(
         auth: { ...provider.auth, email: "enabled@example.test" },
       };
       f.state.providers = [provider, spare, enabled];
-      yield* settings.updateSettings({ workerDisabledInstanceIds: [spare.instanceId] });
+      const off = (...accounts: string[]) =>
+        allocation.editPolicy({ workersOffAccounts: accounts });
+      yield* off(spare.instanceId);
       const route = allocation.reroute(ThreadId.make("worker"), selection, { rejected: true });
       expect(yield* route).toMatchObject({ selection: { instanceId: enabled.instanceId } });
-      yield* settings.updateSettings({
-        workerDisabledInstanceIds: [spare.instanceId, enabled.instanceId],
-      });
+      yield* off(spare.instanceId, enabled.instanceId);
       expect((yield* route)._tag).toBe("wait");
-      yield* settings.updateSettings({ workerDisabledInstanceIds: [enabled.instanceId] });
+      yield* off(enabled.instanceId);
       expect(yield* route).toMatchObject({ selection: { instanceId: spare.instanceId } });
     }).pipe(Effect.provide(f.layer));
   },
 );
 
-it.effect("explicit peer worker starts use the destination's availability setting", () => {
-  const f = fixture();
-  return Effect.gen(function* () {
-    const { allocation, assignments } = yield* f.setup;
-    const own = (yield* allocation.execute({ _tag: "snapshot" })).snapshot!.inventories[0]!;
-    f.state.peers = [
-      {
-        ...own,
-        environmentId: "peer",
-        accounts: own.accounts.map((a) => ({
-          ...a,
-          environmentId: "peer",
-          availableForWorkers: false,
-        })),
-      },
-    ];
-    const error = yield* Effect.flip(
-      assignments.start(
-        {
-          ...startInput,
-          request: {
-            ...startInput.request,
-            environmentId: "peer",
-            explicitInstanceId: provider.instanceId,
-          },
-        },
-        ThreadId.make("master"),
-      ),
-    );
-    expect(error.detail).toBe("Turned off for workers in Provider allocation settings");
-    expect(f.calls).toHaveLength(0);
-  }).pipe(Effect.provide(f.layer));
-});
+it.effect(
+  "a workers switch turned off on the coordinator refuses a worker start on another computer, and on allows it",
+  () => {
+    const coordinator = fixture({ localId: "remote", label: "Remote" });
+    return Effect.gen(function* () {
+      const authority = yield* coordinator.setup;
+      const caller = fixture({
+        remote: true,
+        peerCall: (_id, request) =>
+          authority.allocation.receive("local", wire(request)).pipe(
+            Effect.map(wire),
+            Effect.mapError((e) => new PeerRejected({ message: `remote: ${e.message}` })),
+          ),
+      });
+      yield* roomy;
+      yield* Effect.gen(function* () {
+        const client = yield* caller.setup;
+        coordinator.state.peers = [
+          (yield* client.allocation.receive("remote", {
+            _tag: "allocationInventory",
+          })) as AllocationInventory,
+        ];
+        const start = (id: string) =>
+          client.assignments.start(
+            {
+              ...startInput,
+              request: {
+                ...startInput.request,
+                assignmentId: id,
+                threadId: ThreadId.make(id),
+                explicitInstanceId: provider.instanceId,
+              },
+            },
+            ThreadId.make("master"),
+          );
+        yield* authority.allocation.editPolicy({ workersOffAccounts: ["chosen"] });
+        // Only the coordinator stores it; the other computer asks it at the start.
+        expect((yield* client.store.policy).workersOffAccounts).toBeUndefined();
+        expect(yield* client.allocation.workersOff(provider.instanceId)).toBe(true);
+        expect((yield* Effect.flip(start("refused"))).detail).toBe(
+          "Turned off for workers in Provider allocation settings",
+        );
+        expect(caller.calls).toHaveLength(0);
+        yield* authority.allocation.editPolicy({ workersOffAccounts: [] });
+        expect(yield* client.allocation.workersOff(provider.instanceId)).toBe(false);
+        expect((yield* start("allowed")).state).toBe("submitted");
+        expect(caller.calls.map((call) => call.modelSelection.instanceId)).toEqual(["chosen"]);
+      }).pipe(Effect.provide(Layer.fresh(caller.layer)));
+    }).pipe(Effect.provide(coordinator.layer));
+  },
+);
 
 it.effect("a worker preview recovers a missing Claude reading without a running session", () => {
   const f = fixture();
@@ -3980,15 +3996,14 @@ it.effect("a start the spawn refused gives the reason, and its retry asks for ne
 it.effect("an account switched off after it was reserved is replaced in the same start", () => {
   const f = fixture();
   return Effect.gen(function* () {
-    const { assignments, store } = yield* f.setup;
+    const { allocation, assignments, store } = yield* f.setup;
     yield* roomy;
-    const settings = yield* Settings.ServerSettingsService;
     f.state.providers = [provider, spareProvider];
     // The user switches the reserved account off between the reservation and the spawn.
     f.state.beforeSpawn = (input) =>
       input.modelSelection.instanceId === provider.instanceId
-        ? settings
-            .updateSettings({ workerDisabledInstanceIds: [provider.instanceId] })
+        ? allocation
+            .editPolicy({ workersOffAccounts: [provider.instanceId] })
             .pipe(Effect.orDie, Effect.andThen(refusal(OFF)))
         : Effect.void;
     const started = yield* assignments.start(startInput, master);
@@ -4012,12 +4027,11 @@ it.effect("an account switched off after it was reserved is replaced in the same
 it.effect("when no other account fits, the start says the account was switched off", () => {
   const f = fixture();
   return Effect.gen(function* () {
-    const { assignments, store } = yield* f.setup;
-    const settings = yield* Settings.ServerSettingsService;
+    const { allocation, assignments, store } = yield* f.setup;
     f.state.providers = [{ ...provider, models: tableModels }];
     f.state.beforeSpawn = () =>
-      settings
-        .updateSettings({ workerDisabledInstanceIds: [provider.instanceId] })
+      allocation
+        .editPolicy({ workersOffAccounts: [provider.instanceId] })
         .pipe(Effect.orDie, Effect.andThen(refusal(OFF)));
     const input = automaticStart("only");
     const refused = yield* assignments.start(input, master);
@@ -4028,7 +4042,7 @@ it.effect("when no other account fits, the start says the account was switched o
     expect(f.calls).toHaveLength(1);
     expect(yield* store.reservations).toHaveLength(0);
     // Nothing started and nothing is held, so the same assignment starts once the account is on.
-    yield* settings.updateSettings({ workerDisabledInstanceIds: [] });
+    yield* allocation.editPolicy({ workersOffAccounts: [] });
     f.state.beforeSpawn = () => Effect.void;
     expect((yield* assignments.start(input, master)).state).toBe("submitted");
     expect(f.calls).toHaveLength(2);

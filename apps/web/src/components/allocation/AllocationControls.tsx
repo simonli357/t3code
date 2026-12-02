@@ -22,11 +22,11 @@ import {
   allocationAccountRows,
   allocationReadingAge,
   allocationSupportsFiveHourCap,
-  allocationWorkerKey,
   withAllocationAccountFableGoal,
   withAllocationAccountFableMode,
   withAllocationAccountGoal,
   withAllocationAccountMoved,
+  withAllocationAccountWorkers,
   type AllocationAccountRow,
 } from "@t3tools/client-runtime/state/provider-allocation";
 import { cn } from "~/lib/utils";
@@ -164,11 +164,8 @@ function AccountRow({
   disabled,
   fableInStep,
   notSaved,
-  workersNotSaved,
-  workersSaving,
   onEdit,
   onFlush,
-  onWorkersChange,
 }: {
   row: AllocationAccountRow;
   /** The server then ignores every Fable goal. */
@@ -178,11 +175,8 @@ function AccountRow({
   snapshot: AllocationSnapshot | null;
   disabled: boolean;
   notSaved: ReadonlySet<string>;
-  workersNotSaved: ReadonlySet<string>;
-  workersSaving: ReadonlyMap<string, boolean>;
   onEdit: AllocationEdit;
   onFlush: () => void;
-  onWorkersChange: (row: AllocationAccountRow, enabled: boolean) => void;
 }) {
   const capsDisabled = disabled || snapshot?.accountCapsSupported !== true;
   // A settings computer from before runway allocation neither keeps nor applies goals.
@@ -193,9 +187,6 @@ function AccountRow({
     row.cap !== undefined &&
     (row.cap.weeklyPercent !== null || (fiveHour && row.cap.fiveHourPercent !== null));
   const failed = (prefix: string) => row.keys.some((key) => notSaved.has(`${prefix}:${key}`));
-  const savingWorkers = row.members.some((member) =>
-    workersSaving.has(allocationWorkerKey(member)),
-  );
   const setCap = (patch: Partial<Omit<AllocationAccountCap, "key">>, pause: number | null) =>
     onEdit((current) => {
       const next = {
@@ -316,8 +307,9 @@ function AccountRow({
               aria-label={`${row.name} workers allowed`}
               checked={row.workersEnabled}
               disabled={disabled}
-              readOnly={savingWorkers}
-              onCheckedChange={(enabled) => onWorkersChange(row, enabled)}
+              onCheckedChange={(on) =>
+                onEdit((current) => withAllocationAccountWorkers(current, row, on))
+              }
             />
             {row.workers > 0 && (
               <span className="whitespace-nowrap text-muted-foreground tabular-nums">
@@ -325,11 +317,7 @@ function AccountRow({
               </span>
             )}
           </label>
-          {row.workersEnabled && row.workersOffOn.length > 0 && (
-            <div className="text-muted-foreground">off on {row.workersOffOn.join(", ")}</div>
-          )}
-          {savingWorkers && <div className="text-muted-foreground">Saving…</div>}
-          {workersNotSaved.has(row.key) && unsaved}
+          {notSaved.has("workersOffAccounts") && unsaved}
         </div>
         <div
           className={cn(
@@ -647,12 +635,9 @@ export function AllocationControls({
   accounts,
   disabled,
   notSaved,
-  workersNotSaved,
-  workersSaving,
   status,
   onEdit,
   onFlush,
-  onWorkersChange,
 }: {
   policy: AllocationPolicy;
   copied?: boolean;
@@ -664,17 +649,11 @@ export function AllocationControls({
   disabled: boolean;
   /** Values shown but not stored after a failed save, as `allocationPolicyChanges` names them. */
   notSaved: ReadonlySet<string>;
-  /** Accounts, by row key, whose workers switch could not be stored. */
-  workersNotSaved: ReadonlySet<string>;
-  /** Workers switches still being stored, by `allocationWorkerKey`. */
-  workersSaving: ReadonlyMap<string, boolean>;
   /** The save state and Refresh, beside the Accounts heading. */
   status: ReactNode;
   onEdit: AllocationEdit;
   /** A field was left: store what is waiting. */
   onFlush: () => void;
-  /** Turns workers on or off for this account on every computer that has it. */
-  onWorkersChange: (row: AllocationAccountRow, enabled: boolean) => void;
 }) {
   const rows = allocationAccountRows(snapshot, policy, now);
   const usable = rows.filter((row) => !row.other);
@@ -709,11 +688,8 @@ export function AllocationControls({
       disabled={disabled}
       fableInStep={policy.fableInStep === true}
       notSaved={notSaved}
-      workersNotSaved={workersNotSaved}
-      workersSaving={workersSaving}
       onEdit={onEdit}
       onFlush={onFlush}
-      onWorkersChange={onWorkersChange}
     />
   );
   const numberRule = (rule: (typeof COMPUTER_RULES)[number]) => (

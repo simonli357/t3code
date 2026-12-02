@@ -1620,7 +1620,8 @@ describe("a worker start that names no provider family", () => {
     expect(picked(offered)).toBe(`AD ${SOL}`);
     expect(offered.accounts.filter((line) => line.includes("not usable"))).toHaveLength(2);
     // The workers switch keeps an account out.
-    const off = start([a, sol("AD", used(10), { availableForWorkers: false })]);
+    const ad = sol("AD", used(10));
+    const off = start([a, ad], { policy: { workersOffAccounts: [allocationPreferenceKey(ad)] } });
     expect(picked(off)).toBe(`A ${OPUS} / high`);
     expect(off.accounts[1]).toMatch(new RegExp(`^AD \\(${SOL.replace(".", "\\.")}\\): not usable`));
     // Only unusable Codex accounts and a drained Claude model: the usual stand-in, at once.
