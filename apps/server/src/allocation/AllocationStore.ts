@@ -669,6 +669,7 @@ const make = Effect.gen(function* () {
                 | "fableInStep"
                 | "fableAccounts"
                 | "fableOnly"
+                | "workersOffAccounts"
                 | "accountGoals"
                 | "fableGoals",
             ) =>
@@ -701,6 +702,7 @@ const make = Effect.gen(function* () {
               ...carried("fableInStep"),
               ...carried("fableAccounts"),
               ...carried("fableOnly"),
+              ...carried("workersOffAccounts"),
               ...carried("accountGoals"),
               ...carried("fableGoals"),
               ...legacy,

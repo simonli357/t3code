@@ -1,9 +1,4 @@
-import {
-  SessionMoveError,
-  ThreadId,
-  ModelSelection,
-  WORKER_ACCOUNT_DISABLED_REASON,
-} from "@t3tools/contracts";
+import { SessionMoveError, ThreadId, ModelSelection } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -15,7 +10,6 @@ import * as Files from "../project/SessionMoveFiles.ts";
 import { PeerLinks } from "./PeerLinks.ts";
 import { WorkerControls } from "./WorkerControls.ts";
 import * as SessionWorkspaces from "../workspace/SessionWorkspaces.ts";
-import { ServerSettingsService } from "../serverSettings.ts";
 
 type WorkerRow = {
   thread_id: string;
@@ -159,7 +153,6 @@ export const makeCoordination = Effect.gen(function* () {
   const workspaces = yield* Effect.serviceOption(SessionWorkspaces.SessionWorkspaces);
   const sql = yield* SqlClient.SqlClient;
   const workers = yield* WorkerControls;
-  const settings = yield* ServerSettingsService;
   const peers = yield* PeerLinks;
   const config = yield* ServerConfig;
   const fs = yield* FileSystem.FileSystem;
@@ -241,18 +234,13 @@ export const makeCoordination = Effect.gen(function* () {
     yield* sql`INSERT INTO custom_session_ownership_changes (id, request_json, result_json)
       VALUES (${`move-sync:${threadId}:${revision}`}, '{}', ${encode({ threadId, ownerThreadId: worker.owner_id, previousOwnerThreadId: worker.owner_id, revision })}) ON CONFLICT DO NOTHING`;
   });
-  const importState = Effect.fn(
-    function* (source: string, threadId: ThreadId, raw: unknown, selection: ModelSelection) {
-      const value = yield* decodeCoordination(raw).pipe(
-        Effect.mapError(
-          () => new SessionMoveError({ message: "Invalid worker coordination state." }),
-        ),
-      );
-      if (
-        value.worker?.owner_id &&
-        (yield* settings.getSettings).workerDisabledInstanceIds.includes(selection.instanceId)
-      )
-        return yield* new SessionMoveError({ message: WORKER_ACCOUNT_DISABLED_REASON });
+  const importDecoded = Effect.fn(
+    function* (
+      source: string,
+      threadId: ThreadId,
+      value: typeof CoordinationSchema.Type,
+      selection: ModelSelection,
+    ) {
       if (value.authority) {
         if (value.authority.thread_id !== threadId)
           return yield* new SessionMoveError({
@@ -372,6 +360,24 @@ export const makeCoordination = Effect.gen(function* () {
     },
     (effect) => workers.withCoordinationLock(sql.withTransaction(effect)),
   );
+  const importState = Effect.fn(function* (
+    source: string,
+    threadId: ThreadId,
+    raw: unknown,
+    selection: ModelSelection,
+  ) {
+    const value = yield* decodeCoordination(raw).pipe(
+      Effect.mapError(
+        () => new SessionMoveError({ message: "Invalid worker coordination state." }),
+      ),
+    );
+    // The workers switch is asked of the coordinator, outside the lock and the transaction.
+    if (value.worker?.owner_id)
+      yield* workers
+        .checkWorkerAccount(selection)
+        .pipe(Effect.mapError((error) => new SessionMoveError({ message: error.message })));
+    return yield* importDecoded(source, threadId, value, selection);
+  });
   const relocate = Effect.fn(
     function* (from: string, raw: unknown) {
       const change = yield* decodeRelocation(raw).pipe(

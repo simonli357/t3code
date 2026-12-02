@@ -29,8 +29,6 @@ import {
   createAllocationCommands,
   allocationAccountOrder,
   allocationAccountRows,
-  allocationWorkerKey,
-  withAllocationWorkers,
   allocationOfflineMessage,
   allocationUsageLines,
   allocationAutosaveRules,
@@ -40,6 +38,7 @@ import {
   withAllocationAccountFableMode,
   withAllocationAccountGoal,
   withAllocationAccountMoved,
+  withAllocationAccountWorkers,
   type AllocationAccountRow,
 } from "@t3tools/client-runtime/state/provider-allocation";
 
@@ -53,7 +52,6 @@ import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 
 import { SettingsScreen } from "./components/SettingsScreen";
 import { ThemedSwitch } from "../../components/ThemedSwitch";
-import { serverEnvironment } from "../../state/server";
 
 type Target = ReturnType<typeof useSettingsEnvironmentFilter>["selectedTargets"][number];
 
@@ -137,7 +135,6 @@ export function SettingsAllocationRouteScreen() {
 function AllocationEditor({ target }: { target: Target }) {
   const environmentId = target.environmentId;
   const execute = useAtomCommand(commands.execute, { reportFailure: false });
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
 
   // The saved settings, then what every computer reports: the settings never wait for it.
   const [settings, setSettings] = useState<AllocationSnapshot | null>(null);
@@ -151,9 +148,7 @@ function AllocationEditor({ target }: { target: Target }) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   // A number as typed, while its field has the focus: "4." must stay "4." until it is "4.5".
   const [typed, setTyped] = useState<Readonly<Record<string, string>>>({});
-  // Workers switches as tapped, until each computer has stored its own.
-  const [workersSaving, setWorkersSaving] = useState<ReadonlyMap<string, boolean>>(new Map());
-  // Only the newest accounts read counts, so one from before a write cannot undo a switch.
+  // Only the newest accounts read counts.
   const accountsRead = useRef(0);
   // Every change is stored as it is made; `saving` is what the screen shows and how far it got.
   const [store] = useState(() =>
@@ -187,7 +182,7 @@ function AllocationEditor({ target }: { target: Target }) {
   const snapshot = settings && {
     ...settings,
     policy: offline ? settings.policy : (saving.saved ?? settings.policy),
-    inventories: withAllocationWorkers(reported?.snapshot?.inventories ?? [], workersSaving),
+    inventories: reported?.snapshot?.inventories ?? [],
     runways: reported?.snapshot?.runways ?? settings.runways,
   };
 
@@ -367,69 +362,18 @@ function AllocationEditor({ target }: { target: Target }) {
           {row.notice}
         </Text>
       ) : null}
-      {row.instances.map((instance) => (
-        <View key={instance.environmentId} className="flex-row items-center justify-between">
-          <Text>
-            Workers on {instance.computer}
-            {row.workers > 0 ? ` · ${row.workers} running` : ""}
-            {workersSaving.has(allocationWorkerKey(instance)) ? " · Saving…" : ""}
-          </Text>
-          <ThemedSwitch
-            accessibilityLabel={`Available for workers: ${row.label} on ${instance.computer}`}
-            value={instance.workersEnabled}
-            disabled={busy || !editable}
-            onValueChange={async (checked) => {
-              const switches = new Map([[allocationWorkerKey(instance), checked]]);
-              setWorkersSaving((current) => new Map([...current, ...switches]));
-              setBusy(true);
-              const result = await updateSettings({
-                environmentId: EnvironmentId.make(instance.environmentId),
-                input: {
-                  patch: {
-                    workerDisabledInstanceIds: (
-                      snapshot?.inventories.find(
-                        (host) => host.environmentId === instance.environmentId,
-                      )?.accounts ?? []
-                    )
-                      .filter((account) =>
-                        account.instanceId === instance.instanceId
-                          ? !checked
-                          : account.availableForWorkers === false,
-                      )
-                      .map((account) => account.instanceId),
-                  },
-                },
-              });
-              const stored = result._tag === "Success";
-              if (stored) {
-                accountsRead.current++;
-                setReported((current) =>
-                  current?.snapshot
-                    ? {
-                        ...current,
-                        snapshot: {
-                          ...current.snapshot,
-                          inventories: withAllocationWorkers(
-                            current.snapshot.inventories,
-                            switches,
-                          ),
-                        },
-                      }
-                    : current,
-                );
-              }
-              setWorkersSaving(
-                (current) => new Map([...current].filter(([key]) => !switches.has(key))),
-              );
-              if (stored) await refresh();
-              else {
-                setMessage(`Workers on ${instance.computer} for ${row.label}: not saved.`);
-                setBusy(false);
-              }
-            }}
-          />
-        </View>
-      ))}
+      <View className="flex-row items-center justify-between">
+        <Text>Workers{row.workers > 0 ? ` · ${row.workers} running` : ""}</Text>
+        <ThemedSwitch
+          accessibilityLabel={`Available for workers: ${row.label}`}
+          value={row.workersEnabled}
+          disabled={!editable}
+          onValueChange={(on) =>
+            store.edit((current) => withAllocationAccountWorkers(current, row, on))
+          }
+        />
+      </View>
+      {notSaved.has("workersOffAccounts") ? unsaved : null}
       {row.fableMode !== null ? (
         <View className="flex-row items-center justify-between">
           <Text>Fable mode</Text>

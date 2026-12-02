@@ -184,6 +184,7 @@ it("reads both policies with accounts by label", () => {
     closeMarginPoints: 7,
     longWaitHours: 1.5,
     accountCaps: [{ key: key(es), ...cap }],
+    workersOffAccounts: [key(xl)],
   });
   const view = allocationPolicyView(stored, { ...defaultModelRoutingPolicy, version: 9 });
   expect(view).toEqual({
@@ -209,6 +210,7 @@ it("reads both policies with accounts by label", () => {
     fableWorkers: true,
     fableAccounts: [],
     fableInStep: false,
+    workersOffAccounts: ["XL"],
     ladder: defaultModelLadder.map(({ model, effort }) => `${model} / ${effort}`),
     fallback: "deepseek-flash / max when the wanted rung is below claude-sonnet-5-5 / xhigh",
     accounts: [
@@ -262,6 +264,21 @@ it("reads both policies with accounts by label", () => {
   expect(custom.table![0]![0]).toBe("gpt-6.2-sol / medium");
   expect(custom.table![10]![10]).toBe("gpt-6.2-astra / xhigh");
 });
+
+it.effect("keeps workers off the named logins on every computer, by label or instance ID", () =>
+  Effect.gen(function* () {
+    // ES names that login on every computer, and the computer that does not know the login.
+    const off = yield* edit({ workersOffAccounts: ["ES", "claude_xinya"] });
+    expect(off.workersOffAccounts).toEqual([key(es), key(unknownEs), key(xl)]);
+    expect((yield* edit({ closeMarginPoints: 4 }, off)).workersOffAccounts).toEqual(
+      off.workersOffAccounts,
+    );
+    expect((yield* edit({ workersOffAccounts: [] }, off)).workersOffAccounts).toEqual([]);
+    expect((yield* Effect.flip(edit({ workersOffAccounts: ["nobody"] }))).detail).toContain(
+      "No account",
+    );
+  }),
+);
 
 it.effect("sets Fable mode per account by label or instance ID, and only on Claude accounts", () =>
   Effect.gen(function* () {

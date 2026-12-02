@@ -112,6 +112,7 @@ export function allocationPolicyView(
     ),
     fableWorkers: policy.fableWorkers !== false,
     fableInStep: policy.fableInStep === true,
+    workersOffAccounts: once((policy.workersOffAccounts ?? []).map(label)),
     fableAccounts: policy.fableAccounts
       ? once(policy.fableAccounts.map(label))
       : once(
@@ -243,6 +244,12 @@ export const editAllocationPolicy = Effect.fn("editAllocationPolicy")(function* 
     for (const account of edit.fableAccounts) keys.push(...(yield* claudeKeys(account)));
     fableAccounts = [...new Set(keys)];
   }
+  let workersOffAccounts = policy.workersOffAccounts;
+  if (edit.workersOffAccounts) {
+    const keys: string[] = [];
+    for (const account of edit.workersOffAccounts) keys.push(...(yield* resolve(account)));
+    workersOffAccounts = [...new Set(keys)];
+  }
   return {
     ...policy,
     accountCaps: caps,
@@ -251,6 +258,7 @@ export const editAllocationPolicy = Effect.fn("editAllocationPolicy")(function* 
     ...(edit.fableWorkers === undefined ? {} : { fableWorkers: edit.fableWorkers }),
     ...(edit.fableInStep === undefined ? {} : { fableInStep: edit.fableInStep }),
     ...(fableAccounts ? { fableAccounts } : {}),
+    ...(workersOffAccounts ? { workersOffAccounts } : {}),
     ...(accountOrder ? { accountOrder } : {}),
     ...(edit.closeMarginPoints === undefined ? {} : { closeMarginPoints: edit.closeMarginPoints }),
     ...(edit.longWaitHours === undefined ? {} : { longWaitHours: edit.longWaitHours }),

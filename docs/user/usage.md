@@ -145,6 +145,11 @@ is the reason. The arrows change the preference order. Below are the close-call 
 for a reset and both Fable switches, and, folded, the five values behind the choice of
 computer, the learned numbers with their sample counts, and the **Settings computer**.
 
+**Workers** on an account's line is one switch for that login on every computer. Turned off, no
+worker starts on it, switches or is renewed onto it, or moves to it, on any computer; your own
+sessions and the work already running there continue. Agents set the same value as
+`workersOffAccounts`.
+
 The page has no Save button. A switch or a move in the order is stored at once, a typed number
 when you pause or leave its field, and a hard cap only when you leave its field, since a
 half-typed cap could stop running work. The page says Saved, or Not saved with the reason and

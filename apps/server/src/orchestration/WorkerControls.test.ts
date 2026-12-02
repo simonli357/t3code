@@ -237,6 +237,22 @@ const computersStub = Layer.mock(Computers.Computers)({
       notices: [],
     }),
 });
+const noMeasurements = Layer.succeed(UsageMeasurements, {
+  evidence: Effect.succeed({ turns: [], quotas: [] }),
+  prices: Effect.succeed(() => null),
+  read: () =>
+    Effect.succeed({
+      observedAt: "1970-01-01T00:00:00.000Z",
+      monitoredInstanceIds: [],
+      retentionDays: 14,
+      persistenceError: null,
+      accounts: [],
+      turns: [],
+      totalMatchingTurns: 0,
+      profiles: [],
+      limitations: [],
+    }),
+});
 const allocatedWorkerLayer = AllocationAssignments.layer.pipe(
   Layer.provideMerge(Allocation.layer),
   Layer.provideMerge(AllocationStore.layer),
@@ -246,24 +262,18 @@ const allocatedWorkerLayer = AllocationAssignments.layer.pipe(
   Layer.provideMerge(allocationRegistry),
   Layer.provideMerge(noPeers),
   Layer.provide(computersStub),
-  Layer.provide(
-    Layer.succeed(UsageMeasurements, {
-      evidence: Effect.succeed({ turns: [], quotas: [] }),
-      prices: Effect.succeed(() => null),
-      read: () =>
-        Effect.succeed({
-          observedAt: "1970-01-01T00:00:00.000Z",
-          monitoredInstanceIds: [],
-          retentionDays: 14,
-          persistenceError: null,
-          accounts: [],
-          turns: [],
-          totalMatchingTurns: 0,
-          profiles: [],
-          limitations: [],
-        }),
-    }),
-  ),
+  Layer.provide(noMeasurements),
+);
+// Workers that read the allocation policy, as they do in the server.
+const allocationPolicyWorkerLayer = Workers.layer.pipe(
+  Layer.provideMerge(Allocation.layer),
+  Layer.provideMerge(AllocationStore.layer),
+  Layer.provideMerge(infrastructure),
+  Layer.provideMerge(providerLayer),
+  Layer.provideMerge(allocationRegistry),
+  Layer.provideMerge(noPeers),
+  Layer.provide(computersStub),
+  Layer.provide(noMeasurements),
 );
 
 for (const automatic of [false, true])
@@ -6529,6 +6539,7 @@ const usageRecoveryLayer = Workers.layer.pipe(
           );
         }),
       limited: (selection) => Effect.sync(() => usage.limited.includes(selection.instanceId)),
+      workersOff: () => Effect.succeed(false),
     }),
   ),
   Layer.provideMerge(infrastructure),
@@ -6867,18 +6878,25 @@ it.effect(
     Effect.gen(function* () {
       const { owner, worker, input } = yield* seed("worker-availability");
       const service = yield* Workers.WorkerControls;
-      const settings = yield* Settings.ServerSettingsService;
-      const reason = "Turned off for workers in Provider allocation settings";
-      yield* settings.updateSettings({
-        workerDisabledInstanceIds: [input.modelSelection.instanceId],
+      yield* (yield* Settings.ServerSettingsService).updateSettings({
+        allocationCoordinatorEnvironmentId: "env-local",
       });
+      yield* (yield* AllocationStore.AllocationStore).savePolicy({
+        expectedVersion: 0,
+        policy: { ...defaultAllocationPolicy, coordinatorEnvironmentId: "env-local" },
+      });
+      // The switch is the allocation policy's, not this computer's settings.
+      const off = (...accounts: string[]) =>
+        Effect.flatMap(Allocation.ProviderAllocation, (allocation) =>
+          allocation.editPolicy({ workersOffAccounts: accounts }),
+        );
+      const reason = "Turned off for workers in Provider allocation settings";
+      yield* off(input.modelSelection.instanceId);
       expect((yield* Effect.flip(service.spawn(owner, input))).message).toBe(reason);
-      yield* settings.updateSettings({ workerDisabledInstanceIds: [] });
+      yield* off();
       yield* service.spawn(owner, input);
       yield* service.drain();
-      yield* settings.updateSettings({
-        workerDisabledInstanceIds: [input.modelSelection.instanceId, selections[1]!.instanceId],
-      });
+      yield* off(input.modelSelection.instanceId, selections[1]!.instanceId);
       expect(
         (yield* Effect.flip(
           service.control(owner, {
@@ -6925,7 +6943,7 @@ it.effect(
       });
       yield* service.drain();
       expect((yield* service.list(owner)).find((w) => w.threadId === worker)?.error).toBeNull();
-    }).pipe(Effect.provide(testLayer)),
+    }).pipe(Effect.provide(allocationPolicyWorkerLayer)),
 );
 
 it.effect("execution host recovers workers while old authority is offline", () =>

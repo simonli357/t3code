@@ -2,6 +2,7 @@ import {
   allocationFableWindow,
   allocationFamilyGoal,
   allocationPreferenceKey,
+  allocationWorkersOff,
   DEFAULT_CLOSE_MARGIN_POINTS,
   DEFAULT_CREDITS_PER_DOLLAR,
   legacyAllocationCandidateFields,
@@ -460,7 +461,7 @@ function judge(input: Parameters<typeof decideAllocation>[0]) {
       runs.set(account.instanceId, own);
       if (account.signedOut) reasons.push("Signed out on this computer.");
       if (account.enabled === false) reasons.push("Provider is turned off in settings.");
-      if (request.kind !== "session" && account.availableForWorkers === false)
+      if (request.kind !== "session" && allocationWorkersOff(policy, account))
         reasons.push(WORKER_ACCOUNT_DISABLED_REASON);
       if (request.explicitInstanceId && account.instanceId !== request.explicitInstanceId)
         reasons.push("Explicit account selection.");

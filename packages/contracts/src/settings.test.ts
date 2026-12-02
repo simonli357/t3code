@@ -1065,13 +1065,11 @@ it("turns idle compaction on by default at 200k tokens, 2 minutes before the cac
     expect(() => decodeServerSettingsPatch({ idleCompaction })).toThrow();
 });
 
-it("defaults every account to available for workers on existing installs and persists disabled instances", () => {
-  expect(decodeServerSettings({}).workerDisabledInstanceIds).toEqual([]);
-  const workerDisabledInstanceIds = [ProviderInstanceId.make("codex_ara")];
-  const patch = decodeServerSettingsPatch({ workerDisabledInstanceIds });
-  expect(patch.workerDisabledInstanceIds).toEqual(workerDisabledInstanceIds);
-  const settings = decodeServerSettings(patch);
-  expect(decodeServerSettings(encodeServerSettings(settings)).workerDisabledInstanceIds).toEqual(
-    workerDisabledInstanceIds,
-  );
+it("reads a settings file that still has the per-computer workers list, and drops the list", () => {
+  const settings = decodeServerSettings({
+    workerDisabledInstanceIds: [ProviderInstanceId.make("claude_antoine")],
+    allocationCoordinatorEnvironmentId: "coordinator",
+  });
+  expect(settings.allocationCoordinatorEnvironmentId).toBe("coordinator");
+  expect(encodeServerSettings(settings)).not.toHaveProperty("workerDisabledInstanceIds");
 });

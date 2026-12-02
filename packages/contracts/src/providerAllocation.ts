@@ -194,6 +194,11 @@ export const AllocationPolicy = Schema.Struct({
   /** Fable mode for every Claude account, as stored before it was per account. */
   fableOnly: Schema.optional(Schema.Boolean),
   /**
+   * Accounts workers may not use, by `allocationPreferenceKey`: no worker starts on, switches
+   * to, is renewed on or moves to one, on any computer. Sessions and running work continue.
+   */
+  workersOffAccounts: Schema.optional(Names),
+  /**
    * Daily goals by `allocationPreferenceKey`: the percentage of the account's weekly (or
    * monthly) window to use per day. An account without one takes its family's stored
    * `dailyPoints` (`claude`, `codex`, `other`). A goal only ranks accounts; it never refuses,
@@ -289,6 +294,12 @@ export function allocationFableMode(
   );
 }
 
+/** Whether the policy keeps workers off this account, on every computer that has it. */
+export const allocationWorkersOff = (
+  policy: Pick<AllocationPolicy, "workersOffAccounts">,
+  account: Parameters<typeof allocationPreferenceKey>[0],
+) => policy.workersOffAccounts?.includes(allocationPreferenceKey(account)) === true;
+
 /** A weekly window of Fable models only, such as "Weekly · Fable": a Fable goal is its line. */
 export const allocationFableWindow = (window: {
   readonly kind: string;
@@ -318,8 +329,6 @@ export type AllocationWindow = typeof AllocationWindow.Type;
 export const AllocationAccount = Schema.Struct({
   /** Explicit provider sign-out on this computer. Older peers omit this. */
   signedOut: Schema.optional(Schema.Boolean),
-  /** Missing on older environments means available for workers. */
-  availableForWorkers: Schema.optional(Schema.Boolean),
   retainHistory: Schema.optional(Schema.Boolean),
   /** The provider is turned on in settings. Missing on older environments means enabled. */
   enabled: Schema.optional(Schema.Boolean),
@@ -920,6 +929,8 @@ export const AllocationPolicyEdit = Schema.Struct({
   fableInStep: AllocationPolicy.fields.fableInStep,
   /** Every account in Fable mode; the rest are not. Only Claude accounts can be. */
   fableAccounts: Schema.optional(Schema.Array(AccountRef).check(Schema.isMaxLength(100))),
+  /** Every account workers may not use; the rest are on. */
+  workersOffAccounts: Schema.optional(Schema.Array(AccountRef).check(Schema.isMaxLength(100))),
   /** The whole Claude ladder, weakest first. */
   ladder: ModelRoutingPolicy.fields.ladder,
   /** Null turns the fallback off. */
@@ -971,6 +982,8 @@ export const AllocationPolicyView = Schema.Struct({
   fableInStep: Schema.optional(Schema.Boolean),
   /** The accounts in Fable mode. */
   fableAccounts: Schema.optional(Schema.Array(Schema.String)),
+  /** The accounts workers may not use. Absent from a server that predates it. */
+  workersOffAccounts: Schema.optional(Schema.Array(Schema.String)),
   /** Each account's Fable goal in percent of its Fable weekly window. */
   fableGoals: Schema.optional(
     Schema.Array(Schema.Struct({ account: Schema.String, percentPerDay: Schema.Number })),

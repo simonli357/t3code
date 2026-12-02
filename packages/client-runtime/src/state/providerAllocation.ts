@@ -6,6 +6,7 @@ import {
   allocationFableWindow,
   allocationFamilyGoal,
   allocationPreferenceKey,
+  allocationWorkersOff,
   modelLadder,
   routingEffortOptionId,
   type AllocationAccount,
@@ -158,24 +159,6 @@ export function allocationAccountGroups(snapshot: AllocationSnapshot | null) {
   );
 }
 
-/** Names one account on one computer, for a workers switch that is still being stored. */
-export const allocationWorkerKey = (account: { environmentId: string; instanceId: string }) =>
-  JSON.stringify([account.environmentId, account.instanceId]);
-
-/** The reported computers with these workers switches, by `allocationWorkerKey`, applied. */
-export function withAllocationWorkers(
-  inventories: AllocationSnapshot["inventories"],
-  switches: ReadonlyMap<string, boolean>,
-): AllocationSnapshot["inventories"] {
-  return inventories.map((inventory) => ({
-    ...inventory,
-    accounts: inventory.accounts.map((account) => {
-      const enabled = switches.get(allocationWorkerKey(account));
-      return enabled === undefined ? account : { ...account, availableForWorkers: enabled };
-    }),
-  }));
-}
-
 /** "4 min", "3 h" or "2 d": how old a reading is. */
 export function allocationReadingAge(checkedAt: string, now: number): string {
   const minutes = Math.max(0, Math.round((now - Date.parse(checkedAt)) / 60_000));
@@ -207,10 +190,7 @@ export function allocationAccountRows(
   policy: AllocationPolicy,
   now: number,
 ) {
-  const inventories = snapshot?.inventories ?? [];
-  const computer = (environmentId: string) =>
-    inventories.find((i) => i.environmentId === environmentId)?.environmentLabel ?? environmentId;
-  const demand = inventories.flatMap((inventory) => inventory.demand);
+  const demand = (snapshot?.inventories ?? []).flatMap((inventory) => inventory.demand);
   return allocationAccountGroups(snapshot).map((group) => {
     const login = group.members[0]!.accountKey;
     const newest = new Map<string, AllocationAccount["windows"][number]>();
@@ -224,9 +204,6 @@ export function allocationAccountRows(
     const ownGoal = policy.accountGoals?.find((goal) => group.keys.includes(goal.key));
     const fableGoal = policy.fableGoals?.find((goal) => group.keys.includes(goal.key));
     const familyGoal = allocationFamilyGoal(policy, group.driver);
-    const workersOffOn = group.members.flatMap((member) =>
-      member.availableForWorkers === false ? [computer(member.environmentId)] : [],
-    );
     const cap = group.keys.map((key) => allocationAccountCap(policy, key)).find(Boolean);
     const runway = snapshot?.runways?.find((item) => group.keys.includes(item.key)) ?? null;
     const capSource = allocationSubscriptionCapSource(group.members);
@@ -237,12 +214,6 @@ export function allocationAccountRows(
       name: `${group.label}${login === null ? ` (${group.hosts.join(", ")})` : ""}`,
       /** The plan and its usage tier as the provider reports them, such as Max 20x. */
       plan: group.members.find((member) => member.plan)?.plan ?? null,
-      instances: group.members.map((member) => ({
-        environmentId: member.environmentId,
-        computer: computer(member.environmentId),
-        instanceId: member.instanceId,
-        workersEnabled: member.availableForWorkers !== false,
-      })),
       /** Each usage window once, from the computer that read it last. */
       windows: [...newest.values()].map((window) => {
         const measured = runway?.windows.find((item) => item.id === window.id);
@@ -300,9 +271,8 @@ export function allocationAccountRows(
               (m.environmentId === d.environmentId && m.instanceId === d.instanceId),
           ),
       ).length,
-      /** False when every computer's own settings keep workers off this login. */
-      workersEnabled: workersOffOn.length < group.members.length,
-      workersOffOn,
+      /** Workers may use this login, on every computer. */
+      workersEnabled: !group.members.some((member) => allocationWorkersOff(policy, member)),
       /** Workers here run on Fable rungs only; null when the login cannot run Fable. */
       fableMode:
         group.driver === "claudeAgent"
@@ -397,6 +367,21 @@ export function withAllocationAccountFableMode(
     ...rest,
     fableAccounts: [
       ...new Set([...current.filter((key) => !row.keys.includes(key)), ...(on ? row.keys : [])]),
+    ],
+  };
+}
+
+/** The policy with workers allowed on the login, or kept off it on every computer. */
+export function withAllocationAccountWorkers(
+  policy: AllocationPolicy,
+  row: Pick<AllocationAccountRow, "keys">,
+  on: boolean,
+): AllocationPolicy {
+  return {
+    ...policy,
+    workersOffAccounts: [
+      ...(policy.workersOffAccounts ?? []).filter((key) => !row.keys.includes(key)),
+      ...(on ? [] : row.keys),
     ],
   };
 }
