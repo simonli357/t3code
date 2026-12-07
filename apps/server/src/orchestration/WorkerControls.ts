@@ -652,13 +652,20 @@ const make = Effect.gen(function* () {
     ...peerMessages.flatMap((job) => [job.worker_id, job.target_id]),
   ]);
   const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
-  // A deleted thread keeps its thread.deleted event through a purge. Naming it lets
-  // the master of a deleted worker on another computer stop tracking that worker.
+  // A deleted thread keeps its thread.deleted event through a purge. Naming it, or a
+  // thread this computer never created, lets the master of that worker on another
+  // computer stop tracking it.
   const missing = Effect.fn(function* (id: string, message: string) {
-    const deleted = yield* sql`SELECT 1 FROM orchestration_events WHERE aggregate_kind = 'thread'
-      AND stream_id = ${id} AND event_type = 'thread.deleted' LIMIT 1`;
+    const [found] = yield* sql<{ deleted: number; known: number }>`SELECT
+      EXISTS (SELECT 1 FROM orchestration_events WHERE aggregate_kind = 'thread'
+        AND stream_id = ${id} AND event_type = 'thread.deleted') AS deleted,
+      EXISTS (SELECT 1 FROM orchestration_events WHERE aggregate_kind = 'thread' AND stream_id = ${id})
+        OR EXISTS (SELECT 1 FROM custom_workers WHERE thread_id = ${id})
+        OR EXISTS (SELECT 1 FROM custom_session_moves WHERE thread_id = ${id}) AS known`;
     return yield* new WorkerError(
-      deleted.length ? { message: `Thread ${id} was deleted.`, deletedThreadId: id } : { message },
+      found?.deleted
+        ? { message: `Thread ${id} was deleted.`, deletedThreadId: id }
+        : { message, ...(found?.known ? {} : { deletedThreadId: id }) },
     );
   });
   const thread = Effect.fn(function* (id: string) {
@@ -1899,9 +1906,9 @@ const make = Effect.gen(function* () {
         }
       }
       // Recheck at delivery: a queued message cannot reach a session that has since
-      // become the sender's worker or master. Internal successor startup is not peer mail.
+      // become the sender's worker or master. Internal handoff messages are not peer mail.
       let policy: typeof MessagePolicy.Type | undefined;
-      if (job.kind === "message" && !job.id.startsWith("handoff-start:")) {
+      if (job.kind === "message" && !job.id.startsWith("handoff-")) {
         policy = yield* messagePolicy(job.worker_id, job.target_id).pipe(
           Effect.catch((cause) =>
             Effect.gen(function* () {
@@ -2278,7 +2285,9 @@ const make = Effect.gen(function* () {
         (error) =>
           new WorkerError({
             message: error.message,
-            deletedThreadId: error._tag === "PeerRejected" ? error.deletedThreadId : undefined,
+            ...(error._tag === "PeerRejected"
+              ? { code: error.code, deletedThreadId: error.deletedThreadId }
+              : {}),
           }),
       ),
     );
@@ -2430,7 +2439,19 @@ const make = Effect.gen(function* () {
         input,
       },
       120_000,
+    ).pipe(
+      // A typed refusal proves the peer created nothing, so nothing is left to track.
+      Effect.tapError((error) =>
+        error.code === "allocation_start_rejected"
+          ? sql`DELETE FROM custom_workers WHERE thread_id = ${input.threadId} AND owner_id = ${owner} AND state = 'remote'`.pipe(
+              Effect.asVoid,
+            )
+          : Effect.void,
+      ),
     );
+    // A list during this call may have forgotten the record before the peer created the worker.
+    yield* sql`INSERT OR IGNORE INTO custom_workers (thread_id, owner_id, source_id, plan_json, state)
+      VALUES (${worker.thread_id}, ${worker.owner_id}, ${worker.source_id}, ${worker.plan_json}, 'remote')`;
     return yield* asLocal(owner, worker, yield* peerResult(decodeWorkerResult)(result));
   }, Effect.mapError(failure));
   const submitRemoteMessage = Effect.fn("WorkerControls.message")(function* (
@@ -2619,8 +2640,11 @@ const make = Effect.gen(function* () {
     );
   }, Effect.mapError(failure));
   const list = Effect.fn("WorkerControls.list")(function* (owner: ThreadId) {
-    const workers =
-      yield* sql<Worker>`SELECT * FROM custom_workers WHERE owner_id = ${owner} ORDER BY rowid`;
+    // A successor being prepared, or whose handoff failed, is not one of the master's workers.
+    const workers = yield* sql<Worker>`SELECT * FROM custom_workers WHERE owner_id = ${owner}
+      AND thread_id NOT IN (SELECT thread_id FROM custom_orchestrator_handoffs
+        WHERE owner_id = ${owner} AND state IN ('queued', 'error'))
+      ORDER BY rowid`;
     const local = (yield* peers.localEnvironment).environmentId;
     const current = yield* Effect.forEach(
       workers,
@@ -4027,6 +4051,7 @@ const make = Effect.gen(function* () {
         const workers =
           yield* sql<Worker>`SELECT * FROM custom_workers WHERE owner_id = ${row.owner_id} AND thread_id != ${row.thread_id}`;
         const transferred: string[] = [];
+        const dropped: string[] = [];
         for (const child of workers) {
           const authority =
             child.state === "remote" ? decodePlan(child.plan_json).environmentId : local;
@@ -4045,7 +4070,10 @@ const make = Effect.gen(function* () {
                   forgetRemote(child).pipe(Effect.as(undefined)),
                 ),
               );
-            if (!updated) continue;
+            if (!updated) {
+              dropped.push(`- ${decodePlan(child.plan_json).title} (${child.thread_id})`);
+              continue;
+            }
             yield* applyOrganization({
               snapshot: updated,
               owner: updated.owner,
@@ -4059,7 +4087,7 @@ const make = Effect.gen(function* () {
         // Refreshes the communication clock this successor inherits. A remote check
         // is a peer call, which must not wait inside the transaction.
         if (parentRecord?.owner_id) yield* communicationStatus(parentRecord.thread_id);
-        const prompt = `[T3 orchestrator handoff]\nPrevious orchestrator: ${row.owner_id}\nYou are the successor orchestrator. Existing worker ownership has transferred to this session. Use t3_worker_list/read to review current assignments and evidence before giving concrete follow-ups. Queued/running work continues; do not duplicate it. The previous conversation remains available.\n\n${input.prompt}`;
+        const prompt = `[T3 orchestrator handoff]\nPrevious orchestrator: ${row.owner_id}\nYou are the successor orchestrator. Existing worker ownership has transferred to this session. Use t3_worker_list/read to review current assignments and evidence before giving concrete follow-ups. Queued/running work continues; do not duplicate it. The previous conversation remains available.${dropped.length ? `\nDropped worker records, whose threads were deleted or never created on their computers:\n${dropped.join("\n")}` : ""}\n\n${input.prompt}`;
         yield* sql.withTransaction(
           Effect.gen(function* () {
             // The renewal calls above lent the queue lock out. Retry from fresh rows
@@ -4144,9 +4172,25 @@ const make = Effect.gen(function* () {
           }),
         );
       }).pipe(
-        Effect.catch(
-          (cause) =>
-            sql`UPDATE custom_orchestrator_handoffs SET state = 'error', error = ${failure(cause).message} WHERE thread_id = ${row.thread_id}`,
+        Effect.catch((cause) =>
+          Effect.gen(function* () {
+            const message = failure(cause).message;
+            yield* sql`UPDATE custom_orchestrator_handoffs SET state = 'error', error = ${message} WHERE thread_id = ${row.thread_id}`;
+            // An automatic renewal shows its error as an activity. An agent asked for this
+            // one and has likely ended its turn, so tell it rather than leave it waiting.
+            if (
+              (yield* sql`SELECT 1 FROM custom_session_renewals
+                WHERE thread_id = ${row.owner_id} AND successor_id = ${row.thread_id}`).length
+            )
+              return;
+            yield* enqueue(
+              `handoff-error:${row.thread_id}:${yield* crypto.randomUUIDv4}`,
+              { thread_id: row.owner_id },
+              row.owner_id,
+              "message",
+              `[T3 orchestrator handoff failed]\nSuccessor: ${row.thread_id}\n${message}\nYour workers stay with you. Retry t3_orchestrator_handoff with the same input, or cancel it with t3_orchestrator_handoff_status.`,
+            );
+          }),
         ),
       );
     }

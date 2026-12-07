@@ -150,7 +150,9 @@ export class PeerRequestError extends Schema.TaggedError<PeerRequestError>()(
   "PeerRequestError",
   {
     message: Schema.String,
-    /** The refusal is because the peer deleted this thread. */
+    /** The refusal's kind, e.g. `allocation_start_rejected` when no worker was created. */
+    code: Schema.optional(Schema.String),
+    /** The refusal is because this thread was deleted or never created on the peer. */
     deletedThreadId: Schema.optional(Schema.String),
   },
   { httpApiStatus: 409 },
