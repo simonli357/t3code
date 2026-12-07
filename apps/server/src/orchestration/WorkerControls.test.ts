@@ -1155,7 +1155,14 @@ it.layer(testLayer)("persistent workers", (it) => {
         const failed = ThreadId.make("failed-successor");
         const request = { ...input, threadId: failed, sourceThreadId: owner };
         expect((yield* service.handoff(owner, request)).state).toBe("error");
-        expect((yield* service.list(owner)).some((w) => w.threadId === worker)).toBe(true);
+        // The failed successor is not one of the master's workers, and the master is told.
+        expect((yield* service.list(owner)).map((w) => w.threadId)).toEqual([worker]);
+        const told = Option.getOrThrow(
+          yield* (yield* ProjectionSnapshotQuery).getThreadDetailById(owner),
+        ).messages.filter((m) => m.text.startsWith("[T3 orchestrator handoff failed]"));
+        expect(told).toHaveLength(1);
+        expect(told[0]!.text).toContain(`Successor: ${failed}`);
+        expect(told[0]!.text).toContain("Retry t3_orchestrator_handoff with the same input");
         expect(
           (yield* service.handoffStatus(owner, { threadId: failed, cancel: true })).state,
         ).toBe("cancelled");
@@ -4155,6 +4162,7 @@ const environmentLayer = (environmentId: string) =>
                     (error) =>
                       new PeerRejected({
                         message: error.message,
+                        code: error.code,
                         deletedThreadId: error.deletedThreadId,
                       }),
                   ),
@@ -4788,6 +4796,62 @@ it.effect("renews and keeps working when a linked computer deleted one of the wo
       (yield* alphaWorkers.read(successor, { threadId: kept }).pipe(Effect.flip)).message,
     ).toBe(`Thread ${kept} was deleted.`);
     expect((yield* alphaWorkers.list(successor)).map((worker) => worker.threadId)).toEqual([first]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("renews without the records of workers a linked computer never created", () =>
+  Effect.gen(function* () {
+    const { alpha, beta, alphaWorkers, betaWorkers, alphaSnapshots, messages } = yield* linkedPair;
+    const { owner } = yield* seed("never-alpha").pipe(Effect.provide(alpha));
+    yield* seed("never-beta").pipe(Effect.provide(beta));
+    const spawn = (threadId: ThreadId, owner: ThreadId, project: string) =>
+      alphaWorkers.spawn(owner, {
+        threadId,
+        projectId: ProjectId.make(project),
+        title: `${threadId}_title`,
+        modelSelection: selections[0]!,
+        prompt: "Inspect the build",
+        environment: "beta",
+      });
+    const kept = ThreadId.make("never-kept-worker");
+    const dead = ThreadId.make("never-dead-worker");
+    yield* spawn(kept, owner, "never-beta");
+    // Beta refuses the start, and the master keeps its reservation for a worker that never existed.
+    expect((yield* spawn(dead, owner, "never-gone").pipe(Effect.flip)).message).toBe(
+      "The project no longer exists.",
+    );
+    expect(
+      (yield* betaWorkers
+        .receive("env-alpha", { _tag: "organizationInspect", threadId: dead })
+        .pipe(Effect.asVoid, Effect.flip)).deletedThreadId,
+    ).toBe(dead);
+
+    const successor = ThreadId.make("never-alpha-successor");
+    const renewal = {
+      threadId: successor,
+      title: "next_master",
+      modelSelection: selections[0]!,
+      prompt: "Take over the build work",
+    };
+    expect(yield* alphaWorkers.handoff(owner, renewal)).toMatchObject({
+      state: "completed",
+      transferredWorkerIds: [kept],
+    });
+    expect((yield* alphaWorkers.list(successor)).map((worker) => worker.threadId)).toEqual([kept]);
+    expect(
+      (yield* messages(alphaSnapshots, successor)).filter((text) =>
+        text.includes(`- ${dead}_title (${dead})`),
+      ),
+    ).toHaveLength(1);
+
+    // Listing alone forgets another record the host never created.
+    const later = ThreadId.make("never-later-worker");
+    yield* spawn(later, successor, "never-gone").pipe(Effect.ignore);
+    expect((yield* alphaWorkers.list(successor)).map((worker) => worker.threadId)).toEqual([kept]);
+    const sql = yield* SqlClient.SqlClient.pipe(Effect.provide(alpha));
+    expect(
+      yield* sql`SELECT thread_id FROM custom_workers WHERE thread_id IN (${dead}, ${later})`,
+    ).toHaveLength(0);
   }).pipe(Effect.scoped),
 );
 
@@ -5924,7 +5988,15 @@ for (const automatic of [false, true])
                 }),
           },
         };
-        expect(Exit.isFailure(yield* Effect.exit(assignments.start(input, owner)))).toBe(true);
+        // The target's typed refusal crosses back: no worker, so no record is kept here.
+        expect((yield* assignments.start(input, owner).pipe(Effect.flip)).message).toContain(
+          "No worker was created: The project no longer exists",
+        );
+        expect(
+          yield* (yield* SqlClient.SqlClient.pipe(
+            Effect.provide(alpha),
+          ))`SELECT 1 FROM custom_workers WHERE thread_id = 'remote-refused'`,
+        ).toHaveLength(0);
         expect((yield* store.reservations)[0]?.state).toBe("starting");
         const sql = yield* SqlClient.SqlClient.pipe(Effect.provide(beta));
         expect(

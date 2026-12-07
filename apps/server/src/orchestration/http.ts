@@ -116,6 +116,7 @@ export const orchestrationHttpApiLayer = HttpApiBuilder.group(
               (error) =>
                 new PeerRequestError({
                   message: error.message,
+                  code: error.code,
                   deletedThreadId: error.deletedThreadId,
                 }),
             ),

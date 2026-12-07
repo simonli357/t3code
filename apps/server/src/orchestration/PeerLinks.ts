@@ -22,8 +22,13 @@ export type PeerEnvironment = typeof PeerEnvironment.Type;
 const decodePeers = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ peers: Schema.Array(PeerEnvironment) })),
 );
+// The peer's JSON writes an absent optional field as null.
 const decodeMessage = Schema.decodeUnknownOption(
-  Schema.Struct({ message: Schema.String, deletedThreadId: Schema.optional(Schema.String) }),
+  Schema.Struct({
+    message: Schema.String,
+    code: Schema.optional(Schema.NullOr(Schema.String)),
+    deletedThreadId: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
 );
 /** Secret holding `{ "peers": PeerEnvironment[] }`, written by `t3w peer link`. */
 export const PEER_SECRET = "peer-environments";
@@ -39,7 +44,9 @@ export class PeerUnavailable extends Schema.TaggedError<PeerUnavailable>()("Peer
 /** The peer answered and refused the request; retrying the same request will not help. */
 export class PeerRejected extends Schema.TaggedError<PeerRejected>()("PeerRejected", {
   message: Schema.String,
-  /** The peer refused because it deleted this thread. */
+  /** The refusal's kind, e.g. `allocation_start_rejected` when no worker was created. */
+  code: Schema.optional(Schema.String),
+  /** The peer refused because this thread was deleted or never created there. */
   deletedThreadId: Schema.optional(Schema.String),
 }) {}
 
@@ -140,7 +147,8 @@ export const layer = Layer.effect(
         return yield* response.status === 409
           ? new PeerRejected({
               message: `${label}: ${detail}`,
-              deletedThreadId: body?.deletedThreadId,
+              code: body?.code ?? undefined,
+              deletedThreadId: body?.deletedThreadId ?? undefined,
             })
           : unavailable(detail);
       }),
