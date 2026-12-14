@@ -221,8 +221,8 @@ describe("Antigravity setup", () => {
     setup.confirm.mockReset().mockResolvedValue(false);
   });
 
-  it("waits for verified auth after submitting a callback to the selected environment", async () => {
-    const callbackUrl = "http://127.0.0.1:5555/?state=test-only&code=test-only";
+  it("waits for verified auth after submitting a sign-in code to the selected environment", async () => {
+    const callbackUrl = "4/0Ab-test-only";
     setCallback(renderSetup(), callbackUrl);
     submitCallback(renderSetup());
     await flushPromises();
@@ -275,8 +275,8 @@ describe("Antigravity setup", () => {
     ).toBeNull();
   });
 
-  it("does not send a callback left over from a replaced sign-in flow", async () => {
-    setCallback(renderSetup(), "http://127.0.0.1:5555/?state=old-flow&code=test-only");
+  it("does not send a code left over from a replaced sign-in flow", async () => {
+    setCallback(renderSetup(), "4/0Ab-old-flow");
     setup.auth = authState({ flowId: "flow-2" });
     submitCallback(renderSetup());
     await flushPromises();

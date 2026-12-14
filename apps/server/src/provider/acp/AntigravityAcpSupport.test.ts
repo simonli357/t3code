@@ -14,6 +14,7 @@ import type * as EffectAcpSchema from "effect-acp/schema";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import {
+  antigravityAutoApprovedOptionId,
   antigravityPermissionMode,
   applyAntigravityAcpModelSelection,
   buildAntigravityPrompt,
@@ -35,15 +36,35 @@ function makeModelRuntime(
   failure?: EffectAcpErrors.AcpError,
 ) {
   const selections: string[] = [];
+  const settings: string[] = [];
   const setModel = Effect.fn("AntigravityAcpSupportTest.setModel")(function* (model: string) {
     if (failure) return yield* failure;
     selections.push(model);
   });
+  const setConfigOption = (configId: string, value: string | boolean) =>
+    Effect.sync(() => {
+      settings.push(`${configId}=${String(value)}`);
+      return { configOptions };
+    });
   return {
-    runtime: { getConfigOptions: Effect.succeed(configOptions), setModel },
+    runtime: { getConfigOptions: Effect.succeed(configOptions), setModel, setConfigOption },
     selections,
+    settings,
   };
 }
+
+const thinkingConfig = {
+  id: "thought_level",
+  name: "Thinking",
+  category: "thought_level",
+  type: "select",
+  currentValue: "high",
+  options: [
+    { value: "low", name: "Low" },
+    { value: "high", name: "High" },
+    { value: "xhigh", name: "Extra" },
+  ],
+} satisfies EffectAcpSchema.SessionConfigOption;
 
 describe("applyAntigravityAcpModelSelection", () => {
   it.effect("restores the saved model instead of the cold-resume default", () =>
@@ -170,18 +191,91 @@ describe("applyAntigravityAcpModelSelection", () => {
   );
 });
 
+describe("Antigravity thinking level", () => {
+  it.effect("selects an offered level after the model and skips one the model lacks", () =>
+    Effect.gen(function* () {
+      const { runtime, selections, settings } = makeModelRuntime([modelConfig, thinkingConfig]);
+      yield* applyAntigravityAcpModelSelection({
+        runtime,
+        model: "gemini-saved",
+        thinkingLevel: "xhigh",
+        mapError: (cause) => cause,
+      });
+      expect(selections).toEqual(["gemini-saved"]);
+      expect(settings).toEqual(["thought_level=xhigh"]);
+
+      yield* applyAntigravityAcpModelSelection({
+        runtime,
+        model: "gemini-saved",
+        thinkingLevel: "high",
+        mapError: (cause) => cause,
+      });
+      yield* applyAntigravityAcpModelSelection({
+        runtime,
+        model: "gemini-saved",
+        thinkingLevel: "medium",
+        mapError: (cause) => cause,
+      });
+      expect(settings).toEqual(["thought_level=xhigh"]);
+
+      const { runtime: orchestrator, settings: none } = makeModelRuntime([modelConfig]);
+      yield* applyAntigravityAcpModelSelection({
+        runtime: orchestrator,
+        model: "gemini-saved",
+        thinkingLevel: "high",
+        mapError: (cause) => cause,
+      });
+      expect(none).toEqual([]);
+    }),
+  );
+});
+
 describe("antigravityPermissionMode", () => {
+  const cliModes = {
+    currentModeId: "default",
+    availableModes: [
+      { id: "default", name: "Default" },
+      { id: "accept-edits", name: "Accept edits" },
+      { id: "plan", name: "Plan" },
+    ],
+  };
+  const legacyModes = {
+    currentModeId: "default",
+    availableModes: [
+      { id: "default", name: "Default" },
+      { id: "auto_edit", name: "Auto edit" },
+      { id: "yolo", name: "YOLO" },
+    ],
+  };
   it.each([
-    { runtimeMode: "approval-required", nativeMode: "default" },
-    { runtimeMode: "auto", nativeMode: "default" },
-    { runtimeMode: "auto-accept-edits", nativeMode: "auto_edit" },
-    { runtimeMode: "full-access", nativeMode: "yolo" },
-  ] satisfies ReadonlyArray<{ runtimeMode: RuntimeMode; nativeMode: string }>)(
-    "maps $runtimeMode to $nativeMode",
-    ({ runtimeMode, nativeMode }) => {
-      expect(antigravityPermissionMode(runtimeMode)).toBe(nativeMode);
+    { runtimeMode: "approval-required", cli: "default", legacy: "default" },
+    { runtimeMode: "auto", cli: "default", legacy: "default" },
+    { runtimeMode: "auto-accept-edits", cli: "accept-edits", legacy: "auto_edit" },
+    { runtimeMode: "full-access", cli: "default", legacy: "yolo" },
+  ] satisfies ReadonlyArray<{ runtimeMode: RuntimeMode; cli: string; legacy: string }>)(
+    "maps $runtimeMode to $cli in the CLI and $legacy in older runtimes",
+    ({ runtimeMode, cli, legacy }) => {
+      expect(antigravityPermissionMode(runtimeMode, cliModes)).toBe(cli);
+      expect(antigravityPermissionMode(runtimeMode, legacyModes)).toBe(legacy);
     },
   );
+
+  it("approves requests only in full access without a native yolo mode, once at a time", () => {
+    const request = {
+      sessionId: "session-1",
+      toolCall: { toolCallId: "tool-1", title: "Run ls" },
+      options: [
+        { optionId: "always", name: "Always", kind: "allow_always" },
+        { optionId: "once", name: "Once", kind: "allow_once" },
+        { optionId: "reject", name: "Reject", kind: "reject_once" },
+      ],
+    } satisfies EffectAcpSchema.RequestPermissionRequest;
+    expect(antigravityAutoApprovedOptionId(request, "full-access", cliModes)).toBe("once");
+    expect(antigravityAutoApprovedOptionId(request, "full-access", legacyModes)).toBeUndefined();
+    for (const runtimeMode of ["approval-required", "auto", "auto-accept-edits"] as const) {
+      expect(antigravityAutoApprovedOptionId(request, runtimeMode, cliModes)).toBeUndefined();
+    }
+  });
 });
 
 const imageAttachment = {

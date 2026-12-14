@@ -18,11 +18,8 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/schema";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
-import {
-  makeAntigravityStderrHandler,
-  makeAntigravityStdoutTransform,
-} from "../antigravityAuthSupport.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
+import type { AcpSessionModeState } from "./AcpRuntimeModel.ts";
 import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
 
 export interface AntigravityAcpRuntimeInput extends Omit<
@@ -30,16 +27,13 @@ export interface AntigravityAcpRuntimeInput extends Omit<
   | "authMethodId"
   | "cancelBehavior"
   | "clientCapabilities"
-  | "onStderr"
   | "resumeMethod"
   | "transformSessionUpdate"
-  | "transformStdout"
 > {
   /** Device CLI environment supplied for this provider session. */
   readonly agentDeviceEnvironment?: Readonly<Record<string, string>>;
   readonly workspaceEnvironment?: Readonly<Record<string, string>>;
   readonly childProcessSpawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
-  readonly onAuthorizationUrl?: (url: string) => Effect.Effect<void, EffectAcpErrors.AcpError>;
   /**
    * Advertise `fs.readTextFile` and `fs.writeTextFile`. The agent then routes
    * workspace reads and writes through T3, which turns each edit into a
@@ -48,11 +42,11 @@ export interface AntigravityAcpRuntimeInput extends Omit<
    * generation helpers leave it off so they never touch a workspace.
    */
   readonly clientFileSystem?: boolean;
-  /** ACP `authenticate` method id. Defaults to the personal Google account flow. */
+  /** Configured sign-in method. Defaults to the personal Google account flow. */
   readonly authMethod?: AntigravityAuthMethod;
 }
 
-/** Normal launches reject browser login; only the auth flow supplies `onAuthorizationUrl`. */
+/** Google sign-in runs separately through `acp --login`; see `buildAntigravityLoginSpawnInput`. */
 export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(function* (
   input: AntigravityAcpRuntimeInput,
 ): Effect.fn.Return<
@@ -63,7 +57,11 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
   const context = yield* Layer.build(
     AcpSessionRuntime.layer({
       ...input,
-      authMethodId: input.authMethod ?? "oauth-personal",
+      // The CLI signs in Workspace and personal Google accounts through one method.
+      authMethodId:
+        input.authMethod === undefined || input.authMethod === "oauth-business"
+          ? "oauth-personal"
+          : input.authMethod,
       resumeMethod: "resume",
       cancelBehavior: "wait-for-prompt",
       clientCapabilities: {
@@ -73,12 +71,6 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
         },
         terminal: false,
       },
-      transformStdout: makeAntigravityStdoutTransform(
-        input.onAuthorizationUrl ? { onAuthorizationUrl: input.onAuthorizationUrl } : {},
-      ),
-      onStderr: makeAntigravityStderrHandler(
-        input.onAuthorizationUrl ? { onAuthorizationUrl: input.onAuthorizationUrl } : {},
-      ),
       transformSessionUpdate: normalizeAntigravitySessionUpdate,
     }).pipe(
       Layer.provide(
@@ -89,16 +81,48 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
   return yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(Effect.provide(context));
 });
 
-export function antigravityPermissionMode(runtimeMode: RuntimeMode): string {
+/**
+ * The CLI offers `default`, `accept-edits` and `plan`; older runtimes named the
+ * edit mode `auto_edit` and had a `yolo` mode. Without `yolo`, full access stays
+ * in `default` and T3 approves each request itself (see
+ * `antigravityAutoApprovedOptionId`).
+ */
+export function antigravityPermissionMode(
+  runtimeMode: RuntimeMode,
+  modeState: Pick<AcpSessionModeState, "availableModes"> | undefined,
+): string {
+  const available = (id: string) => modeState?.availableModes.some((mode) => mode.id === id);
   switch (runtimeMode) {
     case "full-access":
-      return "yolo";
+      return available("yolo") ? "yolo" : "default";
     case "auto-accept-edits":
-      return "auto_edit";
+      return available("accept-edits")
+        ? "accept-edits"
+        : available("auto_edit")
+          ? "auto_edit"
+          : "default";
     case "auto":
     case "approval-required":
       return "default";
   }
+}
+
+/**
+ * The option T3 answers with in full access when the runtime has no `yolo` mode. With `yolo`,
+ * the agent already approved what it could and asks the user about the rest. Allow once, so a
+ * later mode change applies.
+ */
+export function antigravityAutoApprovedOptionId(
+  request: EffectAcpSchema.RequestPermissionRequest,
+  runtimeMode: RuntimeMode,
+  modeState: Pick<AcpSessionModeState, "availableModes"> | undefined,
+): string | undefined {
+  if (antigravityPermissionMode(runtimeMode, modeState) !== "default") return undefined;
+  if (runtimeMode !== "full-access") return undefined;
+  return (
+    request.options.find((option) => option.kind === "allow_once")?.optionId ??
+    request.options.find((option) => option.kind === "allow_always")?.optionId
+  );
 }
 
 export function antigravityModelOptions(
@@ -129,16 +153,31 @@ export function resolveAntigravityModel(input: {
     : current;
 }
 
+/** Model option T3 publishes for the CLI's `thought_level`, as Pi does. */
+export const ANTIGRAVITY_THINKING_OPTION_ID = "reasoningEffort";
+
+/** The session's thinking option. It lists the levels of the current model only. */
+export function antigravityThinkingConfig(
+  configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption> | null | undefined,
+) {
+  const option = configOptions?.find(
+    (candidate) => candidate.id === "thought_level" || candidate.category === "thought_level",
+  );
+  return option?.type === "select" ? option : undefined;
+}
+
 /** Never replace a saved selection with the default returned by a cold resume. */
 export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpModelSelection")(
   function* <E>(input: {
     readonly runtime: Pick<
       AcpSessionRuntime.AcpSessionRuntime["Service"],
-      "getConfigOptions" | "setModel"
+      "getConfigOptions" | "setModel" | "setConfigOption"
     >;
     readonly model: string | null | undefined;
     /** Model to select for the provider default alias. See `resolveAntigravityModel`. */
     readonly defaultModel?: string | undefined;
+    /** Thinking level to select. Skipped when the selected model does not offer it. */
+    readonly thinkingLevel?: string | undefined;
     readonly mapError: (cause: EffectAcpErrors.AcpError) => E;
   }): Effect.fn.Return<string | undefined, E> {
     const configOptions = yield* input.runtime.getConfigOptions;
@@ -153,19 +192,37 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
     // default when that differs from the agent's current model, and otherwise
     // leaves the agent's choice alone.
     const explicit = Boolean(input.model) && input.model !== ANTIGRAVITY_DEFAULT_MODEL;
-    if (resolved === undefined || (!explicit && resolved === current)) return current;
-    const options = antigravityModelOptions(configOptions);
-    if (!options.some((option) => option.value === resolved)) {
-      return yield* Effect.fail(
-        input.mapError(
-          EffectAcpErrors.AcpRequestError.invalidParams(
-            `Antigravity model '${resolved}' is unavailable for this Google account. Select an available model.`,
+    let selected = current;
+    if (resolved !== undefined && (explicit || resolved !== current)) {
+      const options = antigravityModelOptions(configOptions);
+      if (!options.some((option) => option.value === resolved)) {
+        return yield* Effect.fail(
+          input.mapError(
+            EffectAcpErrors.AcpRequestError.invalidParams(
+              `Antigravity model '${resolved}' is unavailable for this Google account. Select an available model.`,
+            ),
           ),
-        ),
-      );
+        );
+      }
+      yield* input.runtime.setModel(resolved).pipe(Effect.mapError(input.mapError));
+      selected = resolved;
     }
-    yield* input.runtime.setModel(resolved).pipe(Effect.mapError(input.mapError));
-    return resolved;
+    if (input.thinkingLevel !== undefined) {
+      const thinking = antigravityThinkingConfig(yield* input.runtime.getConfigOptions);
+      const levels = thinking?.options.flatMap((entry) =>
+        "value" in entry ? [entry.value] : entry.options.map((option) => option.value),
+      );
+      if (
+        thinking !== undefined &&
+        thinking.currentValue !== input.thinkingLevel &&
+        levels?.includes(input.thinkingLevel)
+      ) {
+        yield* input.runtime
+          .setConfigOption(thinking.id, input.thinkingLevel)
+          .pipe(Effect.mapError(input.mapError));
+      }
+    }
+    return selected;
   },
 );
 

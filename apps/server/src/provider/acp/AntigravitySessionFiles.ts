@@ -8,7 +8,11 @@ const decodeSessionMetadata = Schema.decodeEffect(
   Schema.fromJsonString(Schema.Struct({ cwd: Schema.String })),
 );
 
-/** Call after the process closes. The unique temporary cwd proves which session we own. */
+/**
+ * Call after the process closes, only with the id of a session this process
+ * created in `cwd`. Older runtimes wrote a `.meta` naming the cwd, which must
+ * match; the CLI writes none.
+ */
 export const removeAntigravitySessionFiles = Effect.fn("removeAntigravitySessionFiles")(
   function* (input: {
     readonly profileDirectory: string;
@@ -22,14 +26,13 @@ export const removeAntigravitySessionFiles = Effect.fn("removeAntigravitySession
     const path = yield* Path.Path;
     const acpDirectory = path.join(input.profileDirectory, "antigravity-acp");
     const base = path.join(acpDirectory, "conversations", input.sessionId);
-    if (!(yield* fs.exists(`${base}.meta`))) {
-      return;
-    }
-    const metadata = yield* fs
-      .readFileString(`${base}.meta`)
-      .pipe(Effect.flatMap(decodeSessionMetadata));
-    if (metadata.cwd !== input.cwd) {
-      return;
+    if (yield* fs.exists(`${base}.meta`)) {
+      const metadata = yield* fs
+        .readFileString(`${base}.meta`)
+        .pipe(Effect.flatMap(decodeSessionMetadata));
+      if (metadata.cwd !== input.cwd) {
+        return;
+      }
     }
     for (const suffix of [".db", ".db-wal", ".db-shm", ".db-journal", ".meta"]) {
       yield* fs.remove(`${base}${suffix}`, { force: true });

@@ -4,6 +4,7 @@ import {
   type AntigravitySettings,
   type ProviderSetupError,
   type ServerProvider,
+  type ModelCapabilities,
   type ServerProviderModel,
   type ServerProviderSlashCommand,
 } from "@t3tools/contracts";
@@ -19,6 +20,10 @@ import type * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/schema";
 
 import type { AcpSessionRuntimeStartResult } from "../acp/AcpSessionRuntime.ts";
+import {
+  ANTIGRAVITY_THINKING_OPTION_ID,
+  antigravityThinkingConfig,
+} from "../acp/AntigravityAcpSupport.ts";
 import { makeManagedServerProvider } from "../makeManagedServerProvider.ts";
 import {
   makeManualOnlyProviderMaintenanceCapabilities,
@@ -42,7 +47,69 @@ type SessionSetupResult = Pick<
   "configOptions" | "models"
 >;
 
-/** Keep the native model IDs, including model-specific thinking levels. */
+const THINKING_LABELS: Readonly<Record<string, string>> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+};
+
+/**
+ * Each model's thinking levels. The thinking option lists only the current
+ * model's levels; the session's model list names every model's as
+ * `<model>-<level>`, such as `gemini-4-neon-xhigh`.
+ */
+function thinkingLevelsByModel(
+  setup: SessionSetupResult,
+  slugs: ReadonlyArray<string>,
+  currentModel: string | undefined,
+): ReadonlyMap<string, ReadonlyArray<string>> {
+  const thinking = antigravityThinkingConfig(setup.configOptions);
+  const currentLevels =
+    thinking?.options.flatMap((entry) =>
+      "value" in entry ? [entry.value] : entry.options.map((option) => option.value),
+    ) ?? [];
+  const vocabulary = [...new Set([...currentLevels, ...Object.keys(THINKING_LABELS)])];
+  const longestFirst = slugs.toSorted((left, right) => right.length - left.length);
+  const levels = new Map<string, Array<string>>();
+  for (const { modelId } of setup.models?.availableModels ?? []) {
+    const slug = longestFirst.find((candidate) => modelId.startsWith(`${candidate}-`));
+    const level = slug ? modelId.slice(slug.length + 1) : undefined;
+    if (!slug || !level || !vocabulary.includes(level)) continue;
+    levels.set(slug, [...(levels.get(slug) ?? []), level]);
+  }
+  if (currentModel && currentLevels.length > 0) levels.set(currentModel, currentLevels);
+  return new Map(
+    [...levels].map(([slug, values]) => [
+      slug,
+      vocabulary.filter((level) => values.includes(level)),
+    ]),
+  );
+}
+
+function thinkingCapabilities(
+  levels: ReadonlyArray<string>,
+  labels: ReadonlyMap<string, string>,
+): ModelCapabilities {
+  if (levels.length === 0) return EMPTY_MODEL_CAPABILITIES;
+  const defaultLevel = levels.includes("high") ? "high" : levels.at(-1);
+  return createModelCapabilities({
+    optionDescriptors: [
+      {
+        id: ANTIGRAVITY_THINKING_OPTION_ID,
+        label: "Thinking",
+        type: "select",
+        options: levels.map((level) => ({
+          id: level,
+          label: THINKING_LABELS[level] ?? labels.get(level) ?? level,
+          ...(level === defaultLevel ? { isDefault: true } : {}),
+        })),
+      },
+    ],
+  });
+}
+
+/** Lists the base models; thinking levels become each model's Thinking option. */
 export function buildAntigravityModelsFromSession(
   setup: SessionSetupResult,
 ): ReadonlyArray<ServerProviderModel> {
@@ -60,6 +127,18 @@ export function buildAntigravityModelsFromSession(
             name: model.name,
           })) ?? [])
         : [];
+  const slugs = [...new Set(entries.map((entry) => entry.value).filter((slug) => slug.trim()))];
+  const levels =
+    config?.type === "select"
+      ? thinkingLevelsByModel(setup, slugs, currentValue)
+      : new Map<string, ReadonlyArray<string>>();
+  const labels = new Map(
+    antigravityThinkingConfig(setup.configOptions)?.options.flatMap((entry) =>
+      "value" in entry
+        ? [[entry.value, entry.name] as const]
+        : entry.options.map((option) => [option.value, option.name] as const),
+    ) ?? [],
+  );
   const seen = new Set<string>();
   return entries.flatMap((entry): ServerProviderModel[] => {
     if (!entry.value.trim() || seen.has(entry.value)) return [];
@@ -72,7 +151,7 @@ export function buildAntigravityModelsFromSession(
         ...(entry.value === currentValue
           ? { isDefault: true, aliases: [ANTIGRAVITY_DEFAULT_MODEL] }
           : {}),
-        capabilities: EMPTY_MODEL_CAPABILITIES,
+        capabilities: thinkingCapabilities(levels.get(entry.value) ?? [], labels),
       },
     ];
   });
@@ -255,10 +334,12 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       ),
   });
 
+  let sessionModels: SessionSetupResult["models"];
   const onSessionStarted = Effect.fn("AntigravityProvider.onSessionStarted")(function* (
     started: AcpSessionRuntimeStartResult,
     cwd?: string,
   ) {
+    sessionModels = started.sessionSetupResult.models ?? sessionModels;
     const before = yield* SubscriptionRef.get(metadata);
     const supportsTextGeneration = yield* options.supportsTextGeneration;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
@@ -308,7 +389,14 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   const onConfigOptionsUpdated = Effect.fn("AntigravityProvider.onConfigOptionsUpdated")(function* (
     configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
   ) {
-    const models = buildAntigravityModelsFromSession({ configOptions });
+    // Updates carry options only; the session's model list still names every model's levels.
+    const hasModelConfig = configOptions.some(
+      (option) => option.id === "model" || option.category === "model",
+    );
+    const models = buildAntigravityModelsFromSession({
+      configOptions,
+      ...(hasModelConfig && sessionModels ? { models: sessionModels } : {}),
+    });
     yield* SubscriptionRef.update(metadata, (state) => {
       if (state.draft.auth.status !== "authenticated") return state;
       return { ...state, draft: { ...state.draft, models } };

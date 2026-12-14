@@ -170,6 +170,7 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
           Effect.sync(() => {
             state.selectedModels.push(model);
           }),
+        setConfigOption: () => Effect.die("Text generation never changes thinking levels."),
         prompt: (request) =>
           Effect.gen(function* () {
             state.prompts.push(request);
