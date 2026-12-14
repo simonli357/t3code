@@ -21,6 +21,7 @@ import {
   type RoutingCell,
   type RoutingProfile,
 } from "@t3tools/contracts";
+import { keepNewestModels } from "@t3tools/shared/model";
 import { accountRunways, decideAllocation } from "./decision.ts";
 import {
   chooseProfile,
@@ -594,6 +595,55 @@ describe("the table", () => {
     [5, 5, 5, 6, 6, 6],
     [6, 6, 6, 6, 6, 6],
   ];
+
+  it("offers the Astra table entry and a newer Astra pin from the same Codex catalog", () => {
+    const accounts = ["AD", "SL"].map((label) => {
+      const provider = account(label, codex, ["gpt-6.2-astra", "gpt-6.3-astra"], [weekly(20)]);
+      return {
+        ...provider,
+        models: keepNewestModels(
+          codex,
+          provider.models.map((model) => ({ ...model, isCustom: false })),
+        ),
+      };
+    });
+    const preview = (request: ModelRoutingRequest) =>
+      chooseProfile({
+        at,
+        policy: defaultAllocationPolicy,
+        modelPolicy: defaultModelRoutingPolicy,
+        request,
+        inventories: [host(accounts)],
+        reservations: [],
+        authorityAvailable: true,
+      });
+
+    const unpinned = preview(assess(7, 7));
+    expect(unpinned.decision?.request).toMatchObject({
+      model: "gpt-6.2-astra",
+      options: [{ id: "reasoningEffort", value: "medium" }],
+    });
+    expect(
+      unpinned.decision?.candidates.map(({ instanceId, reasons }) => ({ instanceId, reasons })),
+    ).toEqual([
+      { instanceId: "AD", reasons: [] },
+      { instanceId: "SL", reasons: [] },
+    ]);
+
+    const pinned = preview({
+      ...assess(7, 7),
+      explicitInstanceId: accounts[0]!.instanceId,
+      override: {
+        driver: codex,
+        model: "gpt-6.3-astra",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      },
+    });
+    expect(pinned.decision).toMatchObject({
+      selectedInstanceId: "AD",
+      request: { model: "gpt-6.3-astra", options: [{ id: "reasoningEffort", value: "high" }] },
+    });
+  });
 
   it("gives one choice for every score pair", () => {
     for (const difficulty of MODEL_SCORES)

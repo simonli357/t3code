@@ -111,6 +111,20 @@ describe("newest models", () => {
     ).toEqual(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "deepseek-flash"]);
   });
 
+  it("keeps advertised GPT-6.2 Astra available alongside the newest Astra", () => {
+    const legacy = { slug: "gpt-6.2-astra", isCustom: false, isDefault: true, isLegacy: true };
+    const latest = { slug: "gpt-6.3-astra", isCustom: false };
+    const offered = keepNewestModels("codex", [legacy, latest, ...list("gpt-6-astra")]);
+
+    expect(offered).toEqual([
+      { slug: legacy.slug, isCustom: false },
+      { ...latest, isDefault: true },
+    ]);
+    expect(resolveNewestModel("codex", legacy.slug, offered)).toBe(legacy.slug);
+    expect(resolveNewestModel("codex", "gpt-6-astra", offered)).toBe(latest.slug);
+    expect(keepNewestModels("codex", [latest])).toEqual([latest]);
+  });
+
   it("leaves other providers, custom models and unversioned models alone", () => {
     expect(slugs("opencode", "gpt-5.5", "gpt-5.6")).toEqual(["gpt-5.5", "gpt-5.6"]);
     expect(
