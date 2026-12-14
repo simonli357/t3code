@@ -351,16 +351,12 @@ export function keepNewestModels<
   const kept = models.flatMap((model) => {
     if (model.isCustom) return [model];
     const { family, version } = splitModelVersion(model.slug);
-    const older = compareModelVersions(version, newest.get(family) ?? []) < 0;
-    // The Codex worker table still requests 6.2 Astra by its exact ID.
-    if (older && !(driver === "codex" && codexModelFamily(model.slug) === "gpt-6.2-astra"))
-      return [];
-    const isDefault = !older && defaultFamilies.has(family);
-    if (!model.isLegacy && !!model.isDefault === isDefault) return [model];
-    const { isLegacy: _isLegacy, isDefault: _isDefault, ...current } = model;
-    return [(isDefault ? { ...current, isDefault: true } : current) as T];
+    if (compareModelVersions(version, newest.get(family) ?? []) < 0) return [];
+    const { isLegacy: _isLegacy, ...current } = model;
+    // The default moves with its family when the default itself was an older version.
+    return [(defaultFamilies.has(family) ? { ...current, isDefault: true } : current) as T];
   });
-  return kept.length === models.length && kept.every((model, index) => model === models[index])
+  return kept.length === models.length && !models.some((model) => !model.isCustom && model.isLegacy)
     ? models
     : kept;
 }
@@ -379,16 +375,7 @@ export function resolveNewestModel(
   if (!offersNewestModelsOnly(driver)) return null;
   const { family, version } = splitModelVersion(slug);
   if (version.length === 0) return null;
-  let newest: { slug: string; version: ReadonlyArray<number> } | undefined;
-  for (const model of models) {
-    const candidate = splitModelVersion(model.slug);
-    if (
-      candidate.family === family &&
-      (!newest || compareModelVersions(candidate.version, newest.version) > 0)
-    )
-      newest = { slug: model.slug, version: candidate.version };
-  }
-  return newest?.slug ?? null;
+  return models.find((model) => splitModelVersion(model.slug).family === family)?.slug ?? null;
 }
 
 export function normalizeModelSlug(

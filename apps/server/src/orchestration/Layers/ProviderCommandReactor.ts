@@ -590,8 +590,8 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * A turn whose model is no longer offered moves to the newest offered version of its
-   * family and the thread records it.
+   * Accounts offer only the newest model of each family. A turn that names an older version,
+   * or runs on a thread still set to one, moves to the newest version and the thread records it.
    */
   const moveToNewestModel = Effect.fn("moveToNewestModel")(function* (
     thread: { readonly id: ThreadId; readonly modelSelection: ModelSelection },

@@ -22,10 +22,11 @@ Catalog-aware releases use `providers.claudeAgent.models[].status` instead.
 Codex uses `currentModels.codex` as a legacy-classification overlay for discovered
 models.
 
-The registry uses the account's catalog to keep the newest version of each Claude and Codex
-model family (`keepNewestModels`). It also keeps GPT-6.2 Astra when Codex advertises it because
-the worker table requests that exact model. A thread set to a model that is no longer offered
-moves to the newest offered version of its family on its next turn.
+The manifest's status does not decide what Claude and Codex accounts offer. The registry
+keeps only the newest version of each model family an account lists (`keepNewestModels`), so
+an older version cannot be picked or passed by an agent, and whatever remains is current even
+when the manifest lags behind a provider release. A thread still set to an older version
+moves to the newest one on its next turn.
 
 Model data is schema-validated configuration. Tests should cover resolver, cache,
 and adapter semantics with synthetic model names, so adding a model never requires
