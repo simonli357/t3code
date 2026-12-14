@@ -273,7 +273,14 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       initialized !== undefined ? yield* options.supportsTextGeneration : false;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
     const next = yield* SubscriptionRef.updateAndGet(metadata, (state) => {
-      if (state.authRevision !== before.authRevision) return state;
+      // A session that started meanwhile is newer news; a sign-out meanwhile says
+      // nothing about the installation, so the check still applies over it.
+      if (
+        state.authRevision !== before.authRevision &&
+        state.draft.auth.status !== "unauthenticated"
+      ) {
+        return state;
+      }
       const { message: _previousMessage, ...draft } = state.draft;
       const authenticated = draft.auth.status === "authenticated";
       const message =

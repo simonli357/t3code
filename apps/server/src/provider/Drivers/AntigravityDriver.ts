@@ -7,10 +7,12 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ChildProcess from "effect/unstable/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
 import type { AcpError } from "effect-acp/errors";
@@ -32,6 +34,7 @@ import {
   buildAntigravityLoginSpawnInput,
   isAntigravitySignInRequiredError,
   prepareAntigravityProfile,
+  readAntigravitySavedSignIn,
   resolveAntigravityInstanceDirectories,
   type AntigravityAuthConfig,
 } from "../antigravityAuthSupport.ts";
@@ -376,14 +379,17 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         usesBrowser: antigravityAuthUsesBrowser(auth.authMethod),
       });
 
+      // The saved Google sign-in the health check last read; undefined until it reads one.
+      const savedSignIn = yield* SubscriptionRef.make<Option.Option<string> | undefined>(undefined);
+
       // Kick the TTL-gated manifest refresh alongside the health check, as
       // Codex and Claude do. Without it an environment that only runs
       // Antigravity would keep classifying against a stale disk cache.
       // The probe must not spawn: a session start can run MCP servers and
       // hooks, and the health check runs every minute. Resolving the install
       // on disk is enough to report installed and version. The response below
-      // is synthetic: only agentInfo.version is read from it. Sessions and
-      // manual refreshes still spawn.
+      // is synthetic: only agentInfo.version is read from it. Sessions, manual
+      // refreshes and a newly read sign-in (below) still spawn.
       const probe = Effect.gen(function* () {
         yield* modelManifest.refreshInBackground;
         if (authConfigIssue !== null) {
@@ -406,6 +412,13 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
                 }),
             ),
           );
+        if (antigravityAuthUsesBrowser(auth.authMethod)) {
+          yield* readAntigravitySavedSignIn(profileDirectory).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.flatMap((signIn) => SubscriptionRef.set(savedSignIn, signIn)),
+          );
+        }
         return {
           protocolVersion: 1,
           agentCapabilities: {
@@ -513,6 +526,29 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
                 cause,
               }),
         ),
+      );
+
+      // A sign-in carried over from an earlier server, made in a terminal or made
+      // here publishes its catalog once, from the first health check that reads
+      // it. Without one the account reads as signed out, not as a cached one. A
+      // failed refresh keeps the previous list until the sign-in changes, the
+      // server restarts or the user refreshes.
+      yield* SubscriptionRef.changes(savedSignIn).pipe(
+        Stream.filter((signIn): signIn is Option.Option<string> => signIn !== undefined),
+        Stream.changes,
+        Stream.runForEach((signIn) =>
+          Option.isSome(signIn)
+            ? refreshModels().pipe(
+                Effect.catch((cause) =>
+                  Effect.logWarning("Antigravity could not publish its model list.", {
+                    instanceId,
+                    detail: cause.detail,
+                  }),
+                ),
+              )
+            : provider.onSignedOut,
+        ),
+        Effect.forkScoped,
       );
 
       return {
