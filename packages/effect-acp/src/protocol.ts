@@ -381,7 +381,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       Effect.flatMap((pending) => {
         const pendingRequest = pending.get(String(message.requestId));
         if (!pendingRequest) {
-          return Queue.offer(clientQueue, message).pipe(Effect.asVoid);
+          return Queue.offer(clientQueue, failWithProtocolErrors(message)).pipe(Effect.asVoid);
         }
         if (message.exit._tag === "Success") {
           return completeExtPendingSuccess(message.requestId, message.exit.value);
@@ -617,6 +617,27 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
     notify: sendNotification,
   } satisfies AcpPatchedProtocol;
 });
+
+/**
+ * A plain JSON-RPC error answer decodes as a defect, which would skip every method's typed
+ * `AcpSchema.Error` failure. Only peers that encode an Effect `Cause` arrive typed without this.
+ */
+function failWithProtocolErrors(
+  message: RpcMessage.ResponseExitEncoded,
+): RpcMessage.ResponseExitEncoded {
+  if (message.exit._tag !== "Failure") return message;
+  return {
+    ...message,
+    exit: {
+      _tag: "Failure",
+      cause: message.exit.cause.map((entry) =>
+        entry._tag === "Die" && isProtocolError(entry.defect)
+          ? { _tag: "Fail", error: entry.defect }
+          : entry,
+      ),
+    },
+  };
+}
 
 function isProtocolError(
   value: unknown,

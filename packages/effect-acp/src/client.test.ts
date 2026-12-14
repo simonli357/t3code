@@ -37,6 +37,9 @@ const SessionUpdateNotification = jsonRpcNotification(
   AcpSchema.SessionNotification,
 );
 const decodePromptRequestLine = Schema.decodeEffect(Schema.fromJsonString(PromptRequest));
+const decodeRequestIdLine = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.Struct({ id: Schema.Number })),
+);
 const XAiPromptCompleteNotification = jsonRpcNotification(
   "_x.ai/session/prompt_complete",
   Schema.Struct({
@@ -690,6 +693,31 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
       assert.deepEqual(yield* Fiber.join(extFiber), { ok: true });
       yield* Scope.close(scope, Exit.void);
     }),
+  );
+
+  it.effect("fails with the agent's request error when it answers a plain JSON-RPC error", () =>
+    Effect.gen(function* () {
+      const { stdio, input, output } = yield* makeInMemoryStdio();
+      const acp = yield* AcpClient.make(stdio);
+      const authenticate = yield* acp.agent
+        .authenticate({ methodId: "oauth-personal" })
+        .pipe(Effect.flip, Effect.forkScoped);
+      const request = yield* decodeRequestIdLine(yield* Queue.take(output));
+      // As agents that do not encode an Effect Cause answer, e.g. the Antigravity CLI.
+      yield* Queue.offer(
+        input,
+        new TextEncoder().encode(
+          `{"jsonrpc":"2.0","id":${request.id},"error":{"code":-32603,"message":"Run \`agy acp --login\`."}}\n`,
+        ),
+      );
+
+      const error = yield* Fiber.join(authenticate);
+      assert.equal(error._tag, "AcpRequestError");
+      if (error._tag !== "AcpRequestError") return;
+      assert.equal(error.code, -32603);
+      assert.equal(error.method, "authenticate");
+      assert.equal(error.errorMessage, "Run `agy acp --login`.");
+    }).pipe(Effect.scoped),
   );
 
   it.effect(
