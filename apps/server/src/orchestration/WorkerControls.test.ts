@@ -106,7 +106,7 @@ const infrastructure = Layer.mergeAll(
 
 const instances = [
   ["codex", "codex", "gpt-6.2-sol", "reasoningEffort", "max"],
-  ["codex_alberto", "codex", "gpt-6.2-astra", "reasoningEffort", "high"],
+  ["codex_alberto", "codex", "gpt-6.3-astra", "reasoningEffort", "high"],
   ["claudeAgent", "claudeAgent", "claude-opus-5-5", "effort", "xhigh"],
   ["claude_eva", "claudeAgent", "claude-sonnet-5-5", "effort", "max"],
   ["deepseek_codex", "codex", "deepseek-flash", "reasoningEffort", "max"],
@@ -3844,7 +3844,7 @@ it.effect(
           }),
           Effect.provideService(McpSchema.McpServerClient, client),
         );
-      // Difficulty 8, stakes 8 is gpt-6.2-astra / high in the default Codex table.
+      // Difficulty 8, stakes 8 is gpt-6.3-astra / high in the default Codex table.
       const scores = { environmentId: "env-local", difficulty: 8, stakes: 8, driver: "codex" };
       const chosen = {
         instanceId: "codex_alberto",

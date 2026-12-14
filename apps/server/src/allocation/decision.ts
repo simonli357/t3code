@@ -23,7 +23,12 @@ import type {
   AllocationReservation,
   AllocationWindow,
 } from "@t3tools/contracts";
-import { claudePlanExcludesFable, findCatalogModel, isFable } from "@t3tools/shared/model";
+import {
+  claudePlanExcludesFable,
+  findCatalogModel,
+  isFable,
+  newestModelVersion,
+} from "@t3tools/shared/model";
 import {
   creditsText,
   demandLoad,
@@ -418,8 +423,30 @@ export function fableWeeklyStandings(input: Parameters<typeof decideAllocation>[
   return standings;
 }
 
+/**
+ * Accounts offer only the newest version of each model family, so a request that names an older
+ * version is judged and started as the newest version the computer's accounts offer, as turns are.
+ */
+function onNewestModel(
+  request: AllocationRequest,
+  inventories: readonly AllocationInventory[],
+): AllocationRequest {
+  const models = inventories.flatMap((i) =>
+    i.accounts.flatMap((a) =>
+      a.environmentId === request.environmentId && a.driver === request.driver ? a.models : [],
+    ),
+  );
+  const model = newestModelVersion(request.driver, request.model, models);
+  return model === request.model ? request : { ...request, model };
+}
+
 /** The decision, and every candidate with the numbers it was ranked on. */
-function judge(input: Parameters<typeof decideAllocation>[0]) {
+function judge(raw: Parameters<typeof decideAllocation>[0]) {
+  const input = {
+    ...raw,
+    request: onNewestModel(raw.request, raw.inventories),
+    others: raw.others?.map((o) => onNewestModel(o, raw.inventories)),
+  };
   const { policy, request, inventories } = input;
   // A queued start is judged as of when it begins.
   const at = request.startAt && request.startAt > input.at ? request.startAt : input.at;

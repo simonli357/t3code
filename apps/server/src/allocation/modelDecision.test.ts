@@ -104,7 +104,7 @@ const claude = (
   patch: Partial<AllocationAccount> = {},
 ) => account(label, claudeAgent, [HAIKU, SONNET, OPUS, FABLE], windows, patch);
 const gpt = (label: string, windows: AllocationWindow[] = [weekly(20)]) =>
-  account(label, codex, ["gpt-6.2-sol", "gpt-6.2-astra"], windows);
+  account(label, codex, ["gpt-6.2-sol", "gpt-6.3-astra"], windows);
 /** DeepSeek as the user runs it: a Codex-protocol account without usage windows. */
 const deepseek = account("DS", codex, ["deepseek-flash"], []);
 const host = (accounts: AllocationAccount[]): AllocationInventory => ({
@@ -292,7 +292,7 @@ describe("account, model and effort together", () => {
         effort: "high",
       }),
     ).toBe(0);
-    expect(rungs({ model: "gpt-6.2-astra", effort: "high" })).toEqual([]);
+    expect(rungs({ model: "gpt-6.3-astra", effort: "high" })).toEqual([]);
   });
 
   it("uses the fallback only when no Claude rung has room and the wanted rung is below the threshold", () => {
@@ -531,6 +531,38 @@ describe("account, model and effort together", () => {
     expect(refused.tried).toHaveLength(1);
   });
 
+  it("judges and starts a table entry, ladder rung or pin that names an older version as the newest one offered", () => {
+    const forCodex = { allowedDrivers: [codex] };
+    const older = { model: "gpt-6.2-astra", effort: "high" };
+    const olderTable = {
+      codex: {
+        allowedModels: ["gpt-6.2-astra"],
+        cells: defaultModelRoutingPolicy.codex.cells.map((row) => row.map(() => older)),
+      },
+    };
+    const accounts = [gpt("SL", [weekly(50)]), gpt("AD", [weekly(30)])];
+    const table = choose(accounts, older, { request: forCodex, modelPolicy: olderTable });
+    expect(picked(table)).toBe("AD gpt-6.3-astra / high");
+    expect(table.decision!.candidates.every((c) => c.reasons.length === 0)).toBe(true);
+    const pin = {
+      ...forCodex,
+      override: {
+        driver: codex,
+        model: "gpt-6.2-astra",
+        options: [{ id: "reasoningEffort", value: "xhigh" }],
+      },
+    };
+    expect(picked(choose(accounts, older, { request: pin }))).toBe("AD gpt-6.3-astra / xhigh");
+    // Claude: the table entry and the ladder's rungs name Opus 5.4; the accounts offer 5.5.
+    const opus54 = { model: "claude-opus-5-4", effort: "high" };
+    const ladder = defaultModelLadder.map((r) =>
+      r.model === OPUS ? { ...r, model: opus54.model } : r,
+    );
+    expect(picked(choose([claude("A")], opus54, { modelPolicy: { ladder } }))).toBe(
+      `A ${OPUS} / high`,
+    );
+  });
+
   it("keeps to the family a start asks for", () => {
     const wanted = { model: SONNET, effort: "high" };
     expect(picked(choose([gpt("SL", [weekly(0)]), claude("A", [weekly(90)])], wanted))).toBe(
@@ -582,9 +614,9 @@ describe("the table", () => {
     "gpt-6.2-sol/medium",
     "gpt-6.2-sol/high",
     "gpt-6.2-sol/max",
-    "gpt-6.2-astra/medium",
-    "gpt-6.2-astra/high",
-    "gpt-6.2-astra/xhigh",
+    "gpt-6.3-astra/medium",
+    "gpt-6.3-astra/high",
+    "gpt-6.3-astra/xhigh",
   ];
   const bands = [
     [1, 2, 2, 4, 5, 5],
@@ -611,14 +643,14 @@ describe("the table", () => {
 
   it("changes only the exact score pair that was edited, even where the old bands were shared", () => {
     const edited = withCell(defaultModelRoutingPolicy, 5, 2, {
-      model: "gpt-6.2-astra",
+      model: "gpt-6.3-astra",
       effort: "xhigh",
     });
     for (const difficulty of MODEL_SCORES)
       for (const stakes of MODEL_SCORES)
         expect(choice(edited, difficulty, stakes)).toBe(
           difficulty === 5 && stakes === 2
-            ? "gpt-6.2-astra/xhigh"
+            ? "gpt-6.3-astra/xhigh"
             : choice(defaultModelRoutingPolicy, difficulty, stakes),
         );
   });
@@ -630,9 +662,9 @@ describe("the table", () => {
         profiles: [
           { model: "gpt-6.2-sol", effort: "medium" },
           { model: "gpt-6.2-sol", effort: "ultra" },
-          { model: "gpt-6.2-astra", effort: "high" },
+          { model: "gpt-6.3-astra", effort: "high" },
           { model: "gpt-6-luna", effort: "high" },
-          { model: "gpt-6.2-astra", effort: "medium" },
+          { model: "gpt-6.3-astra", effort: "medium" },
           { model: "gpt-6.2-sol", effort: "max" },
         ],
         grid: [
@@ -644,7 +676,7 @@ describe("the table", () => {
           [6, 6, 6, 2, 6, 1],
         ],
         alternatives: [[], [3, 6], [5], [1], [], []],
-        allowedModels: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"],
+        allowedModels: ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6-luna"],
       },
       claudeAgent: defaultModelRoutingPolicy.claudeAgent,
       maxReassessments: 2,
@@ -711,12 +743,12 @@ describe("the table", () => {
       effort: "medium",
       alternatives: [
         { model: "gpt-6-luna", effort: "high" },
-        { model: "gpt-6.2-astra", effort: "medium" },
+        { model: "gpt-6.3-astra", effort: "medium" },
       ],
     });
     const result = wantedProfiles(changed, forCodex, [inventory]);
     expect(result.candidates[0]!.reason).toContain("table alternative");
-    expect(choice(changed, 0, 0)).toBe("gpt-6.2-astra/medium");
+    expect(choice(changed, 0, 0)).toBe("gpt-6.3-astra/medium");
     const none = wantedProfiles(
       withCell(changed, 0, 0, { model: "missing", effort: "medium" }),
       forCodex,
@@ -816,6 +848,18 @@ describe("model policy warnings", () => {
     expect(modelPolicyWarnings(defaultModelRoutingPolicy, [everything])).toEqual([]);
   });
 
+  it("counts an older version as offered when an account offers a newer one", () => {
+    const older = { model: "gpt-6.2-astra", effort: "high" };
+    const policy: ModelRoutingPolicy = {
+      ...defaultModelRoutingPolicy,
+      codex: {
+        allowedModels: ["gpt-6.2-sol", "gpt-6.2-astra"],
+        cells: defaultModelRoutingPolicy.codex.cells.map((row) => row.map(() => older)),
+      },
+    };
+    expect(modelPolicyWarnings(policy, [everything])).toEqual([]);
+  });
+
   it("names a model or effort that no connected account offers, and a model outside the list", () => {
     expect(
       modelPolicyWarnings(withClaudeCell({ model: "claude-next-9", effort: "high" }), [everything]),
@@ -829,10 +873,10 @@ describe("model policy warnings", () => {
     // A Codex account that offers the model does not make it a Claude choice.
     expect(
       modelPolicyWarnings(
-        withClaudeCell({ model: "gpt-6.2-astra", effort: "high" }, [SONNET, OPUS, "gpt-6.2-astra"]),
+        withClaudeCell({ model: "gpt-6.3-astra", effort: "high" }, [SONNET, OPUS, "gpt-6.3-astra"]),
         [everything],
       ),
-    ).toEqual(["claudeAgent table: no connected account offers gpt-6.2-astra."]);
+    ).toEqual(["claudeAgent table: no connected account offers gpt-6.3-astra."]);
   });
 
   it("checks the ladder and the fallback", () => {
@@ -842,12 +886,12 @@ describe("model policy warnings", () => {
         { model: SONNET, effort: "high" },
         { model: "claude-next-9", effort: "high" },
       ],
-      fallback: { model: "kimi", effort: "max", below: { model: "gpt-6.2-astra", effort: "high" } },
+      fallback: { model: "kimi", effort: "max", below: { model: "gpt-6.3-astra", effort: "high" } },
     };
     expect(modelPolicyWarnings(policy, [everything])).toEqual([
       "Ladder: no connected account offers claude-next-9.",
       "Fallback: no connected account offers kimi.",
-      "Fallback: gpt-6.2-astra / high is not on the ladder, so the fallback never applies.",
+      "Fallback: gpt-6.3-astra / high is not on the ladder, so the fallback never applies.",
     ]);
     expect(
       modelPolicyWarnings({ ...defaultModelRoutingPolicy, fallback: null }, [everything]),

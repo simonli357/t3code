@@ -378,6 +378,28 @@ export function resolveNewestModel(
   return models.find((model) => splitModelVersion(model.slug).family === family)?.slug ?? null;
 }
 
+/**
+ * The newest version of `slug`'s family among `models`, never an older one: what accounts that
+ * offer only the newest model of each family run in place of `slug`. Unchanged when none of
+ * `models` is a newer version.
+ */
+export function newestModelVersion(
+  driver: string,
+  slug: string,
+  models: ReadonlyArray<{ readonly slug: string }>,
+): string {
+  if (!offersNewestModelsOnly(driver)) return slug;
+  const { family, version } = splitModelVersion(slug);
+  if (version.length === 0) return slug;
+  let newest = { slug, version };
+  for (const model of models) {
+    const candidate = splitModelVersion(model.slug);
+    if (candidate.family === family && compareModelVersions(candidate.version, newest.version) > 0)
+      newest = { slug: model.slug, version: candidate.version };
+  }
+  return newest.slug;
+}
+
 export function normalizeModelSlug(
   model: string | null | undefined,
   provider: ProviderDriverKind = DEFAULT_PROVIDER_DRIVER_KIND,

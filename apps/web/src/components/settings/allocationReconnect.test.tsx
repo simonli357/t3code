@@ -133,7 +133,7 @@ const inventory = {
       profileSamples: 0,
       profileUncertainty: 1,
       models: [
-        { slug: "gpt-6.2-astra", capabilities: efforts(["medium", "high", "xhigh"]) },
+        { slug: "gpt-6.3-astra", capabilities: efforts(["medium", "high", "xhigh"]) },
         { slug: "gpt-6.2-sol", capabilities: efforts(["medium", "high", "max", "xhigh"]) },
       ],
     },
@@ -416,13 +416,13 @@ it(
     const fallback = () => toggle("Fallback model").getAttribute("aria-checked");
     await click(button("Codex"));
     expect([label(7, 8), fallback()]).toEqual([
-      "Difficulty 7, stakes 8: gpt-6.2-astra / high",
+      "Difficulty 7, stakes 8: gpt-6.3-astra / high",
       "true",
     ]);
     await click(cell(7, 8));
     await type(control("Reasoning"), "xhigh");
     await click(toggle("Fallback model"));
-    const edited = ["Difficulty 7, stakes 8: gpt-6.2-astra / xhigh, not saved yet", "false"];
+    const edited = ["Difficulty 7, stakes 8: gpt-6.3-astra / xhigh, not saved yet", "false"];
     expect(status()).toBe("Not saved yet");
     await connect("host", false);
     await pass(1200);
@@ -441,7 +441,7 @@ it(
     expect(stored.host!.model).toMatchObject({ version: 2, fallback: null });
     expect(modelCell(stored.host!.model, "codex", 7, 8).effort).toBe("xhigh");
     expect([label(7, 8), fallback()]).toEqual([
-      "Difficulty 7, stakes 8: gpt-6.2-astra / xhigh",
+      "Difficulty 7, stakes 8: gpt-6.3-astra / xhigh",
       "false",
     ]);
     expect(status()).toBe("Saved");

@@ -26,7 +26,9 @@ The manifest's status does not decide what Claude and Codex accounts offer. The 
 keeps only the newest version of each model family an account lists (`keepNewestModels`), so
 an older version cannot be picked or passed by an agent, and whatever remains is current even
 when the manifest lags behind a provider release. A thread still set to an older version
-moves to the newest one on its next turn.
+moves to the newest one on its next turn. Allocation follows the same rule: a routing table,
+ladder rung or pinned model that names an older version is judged and started as the newest
+version the computer's accounts offer, so a version bump needs no policy edit.
 
 Model data is schema-validated configuration. Tests should cover resolver, cache,
 and adapter semantics with synthetic model names, so adding a model never requires

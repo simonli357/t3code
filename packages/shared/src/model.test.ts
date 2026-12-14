@@ -16,6 +16,7 @@ import {
   getProviderOptionStringSelectionValue,
   normalizeModelSlug,
   keepNewestModels,
+  newestModelVersion,
   resolveNewestModel,
   resolveSelectableModel,
 } from "./model.ts";
@@ -109,6 +110,10 @@ describe("newest models", () => {
         "deepseek-flash",
       ),
     ).toEqual(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "deepseek-flash"]);
+    expect(slugs("codex", "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol")).toEqual([
+      "gpt-6.3-astra",
+      "gpt-6.2-sol",
+    ]);
   });
 
   it("leaves other providers, custom models and unversioned models alone", () => {
@@ -141,6 +146,18 @@ describe("newest models", () => {
     expect(
       resolveSelectableModel(ProviderDriverKind.make("claudeAgent"), "claude-opus-5", offered),
     ).toBe("claude-opus-5-5");
+  });
+});
+
+describe("newest model version", () => {
+  const offered = [{ slug: "gpt-6.3-astra" }, { slug: "gpt-6.2-sol" }, { slug: "gpt-6.4-astra" }];
+
+  it("names the newest offered version of the family, never an older one", () => {
+    expect(newestModelVersion("codex", "gpt-6.2-astra", offered)).toBe("gpt-6.4-astra");
+    expect(newestModelVersion("codex", "gpt-6.2-sol", offered)).toBe("gpt-6.2-sol");
+    expect(newestModelVersion("codex", "gpt-6.3-sol", offered)).toBe("gpt-6.3-sol");
+    expect(newestModelVersion("codex", "gpt-6-luna", offered)).toBe("gpt-6-luna");
+    expect(newestModelVersion("opencode", "gpt-6.2-astra", offered)).toBe("gpt-6.2-astra");
   });
 });
 
