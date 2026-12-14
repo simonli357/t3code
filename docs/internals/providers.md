@@ -23,8 +23,10 @@ OpenCode also stores persistent approval grants per directory. Automatic full-ac
 See the [adapter](../../apps/server/src/provider/Layers/OpenCodeAdapter.ts).
 
 Antigravity separates account profiles per instance while sharing installed executables across the
-environment. It forces file-based credential storage because the native macOS keychain entry would
-otherwise be shared across instances. The launch environment removes ambient Google credentials,
+environment. Outside SSH the CLI keeps one Google sign-in in the OS keyring for every profile and
+its ACP `authenticate` opens a browser on the server, so T3 launches it as if over SSH with file
+token storage: the sign-in lives in the profile and only `--login` can create one. The launch
+environment removes ambient Google credentials,
 so an instance cannot silently use another account or billing project. The agent also resolves
 its user-global skill directories under that profile, so the profile links those two directories
 back to the user's real `~/.gemini`; MCP servers, hooks, and rules there stay out of the profile.
@@ -43,10 +45,16 @@ session creation for this reason. Antigravity likewise reserves authenticated ca
 explicit setup or model refresh; background checks use initialization only.
 
 [Antigravity sign-in](../../apps/server/src/provider/AntigravityAuth.ts) belongs to the initiating
-T3 auth session. The client carries the return URL back to the environment because the provider's
-loopback listener may be on another machine. Forward only the callback for the owned pending flow;
-a successful callback HTTP request is not proof that provider authentication finished. The native
-process owns token exchange and storage.
+T3 auth session. `acp --login` prints Google's link and reads the code Google's Antigravity page
+shows, so the client carries that code back and sign-in works from any device. Send only a code or
+page URL that answers the owned pending flow; the login process exiting successfully, not a
+delivered code, is what proves the sign-in was stored. The native process owns token exchange and
+storage.
+
+Google lists the Antigravity models each account can use and ships new ones before the shared model
+manifest names them, so for Antigravity the manifest can only mark a model legacy; its current-model
+list is ignored. The CLI has no `yolo` mode, so in full access T3 answers its permission requests
+itself, with `allow_once` so a later mode change applies.
 
 Managed ChatGPT sign-in for a remote environment can finish on a local primary. The
 [primary handoff](../../apps/server/src/provider/CodexChatGptHandoff.ts) uses an ephemeral

@@ -8,7 +8,6 @@ import {
 import {
   HostProcessEnvironment,
   HostProcessExecutablePath,
-  HostProcessIsExecutable,
   HostProcessPlatform,
 } from "@t3tools/shared/hostProcess";
 import * as Effect from "effect/Effect";
@@ -29,10 +28,7 @@ import {
   AntigravityInstallationError,
   type AntigravityExecutable,
 } from "../AntigravityInstallation.ts";
-import {
-  ANTIGRAVITY_AUTH_STDOUT_PREFIX,
-  resolveAntigravityInstanceDirectories,
-} from "../antigravityAuthSupport.ts";
+import { resolveAntigravityInstanceDirectories } from "../antigravityAuthSupport.ts";
 import { NoOpProviderEventLoggers, ProviderEventLoggers } from "../Layers/ProviderEventLoggers.ts";
 import * as ModelManifest from "../ModelManifest.ts";
 import { AntigravityDriver } from "./AntigravityDriver.ts";
@@ -82,28 +78,20 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     loginRequired = false,
   ) {
     const directory = path.join(root, name);
-    const executablePath = path.join(directory, "agy_acp_server.par");
-    const harnessPath = path.join(directory, "localharness_external");
+    const executablePath = path.join(directory, "antigravity");
     yield* fs.makeDirectory(directory, { recursive: true });
-    const authorizationUrl =
-      "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A51234%2F&state=fixture-state";
     yield* fs.writeFileString(
       executablePath,
       [
         "#!/bin/sh",
-        ...(loginRequired
-          ? [`printf '%s\\n' ${shellQuote(ANTIGRAVITY_AUTH_STDOUT_PREFIX + authorizationUrl)}`]
-          : []),
+        ...(loginRequired ? ["export T3_ACP_ANTIGRAVITY_SIGNED_OUT=1"] : []),
         `exec ${shellQuote(nodePath)} ${shellQuote(mockAgentPath)} "$@"`,
         "",
       ].join("\n"),
     );
-    yield* fs.writeFileString(harnessPath, "#!/bin/sh\nexit 99\n");
     yield* fs.chmod(executablePath, 0o755);
-    yield* fs.chmod(harnessPath, 0o755);
     return {
       executablePath,
-      harnessPath,
       source: "managed",
       version: name,
       managedVersionDirectory: directory,
@@ -121,12 +109,13 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     args: ReadonlyArray<string>;
     cwd: string | undefined;
     extendEnv: boolean | undefined;
+    /** True for the agent itself, as opposed to helpers such as tar. */
+    agent: boolean;
     profileDirectory: string | undefined;
-    harnessPath: string | undefined;
     forceFileStorage: string | undefined;
+    autoUpdate: string | undefined;
     credentialKeys: ReadonlyArray<string>;
     geminiApiKey: string | undefined;
-    tempDirectory: string | undefined;
     handle: ChildProcessSpawner.ChildProcessHandle;
   }> = [];
 
@@ -172,17 +161,14 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
         args: command.args,
         cwd: command.options.cwd,
         extendEnv: command.options.extendEnv,
-        profileDirectory: environment.GEMINI_HOME,
-        harnessPath: environment.ANTIGRAVITY_HARNESS_PATH,
-        forceFileStorage: environment.AGY_ACP_FORCE_FILE_STORAGE,
+        agent: command.args[0] === "acp",
+        profileDirectory: command.args[command.args.indexOf("--gemini-dir") + 1],
+        forceFileStorage: environment.AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+        autoUpdate: environment.AGY_CLI_DISABLE_AUTO_UPDATE,
         credentialKeys: Object.keys(environment).filter((key) =>
           blockedCredentialKeys.has(key.toUpperCase()),
         ),
         geminiApiKey: environment.GEMINI_API_KEY,
-        // Only the agent gets a per-process temp directory. Other launches
-        // inherit the host TMPDIR.
-        tempDirectory:
-          environment.ANTIGRAVITY_HARNESS_PATH === undefined ? undefined : environment.TMPDIR,
         handle,
       });
       return handle;
@@ -202,8 +188,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       { name: "GOOGLE_APPLICATION_CREDENTIALS", value: "/must-not-be-used.json" },
       { name: "GOOGLE_GENAI_USE_VERTEXAI", value: "true" },
       { name: "GEMINI_HOME", value: "/must-not-be-used" },
-      { name: "ANTIGRAVITY_HARNESS_PATH", value: "/must-not-be-used" },
-      { name: "BROWSER", value: "must-not-run" },
+      { name: "ANTIGRAVITY_GEMINI_DIR", value: "/must-not-be-used" },
     ].map((variable) => ({ ...variable, sensitive: false })),
   }).pipe(
     Effect.provide(installation),
@@ -224,7 +209,6 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       yield* launch.handle.exitCode.pipe(Effect.ignore);
       expect(yield* launch.handle.isRunning).toBe(false);
       if (launch.cwd) expect(yield* fs.exists(launch.cwd)).toBe(false);
-      if (launch.tempDirectory) expect(yield* fs.exists(launch.tempDirectory)).toBe(false);
     }
   });
   return {
@@ -262,21 +246,6 @@ const testLayer = ServerConfig.layerTest(process.cwd(), {
 );
 
 it.layer(testLayer)("AntigravityDriver", (it) => {
-  it.effect.skipIf(windowsHost)(
-    "preserves the Node install message when starting a standalone provider",
-    () =>
-      Effect.gen(function* () {
-        const h = yield* makeHarness();
-        const error = yield* h.refresh().pipe(Effect.flip);
-        expect(error.detail).toContain("Install Node.js");
-        expect(h.launches).toEqual([]);
-      }).pipe(
-        Effect.scoped,
-        Effect.provideService(HostProcessIsExecutable, true),
-        Effect.provideService(HostProcessEnvironment, { PATH: "" }),
-      ),
-  );
-
   it.effect.skipIf(windowsHost)("does not launch a process for a disabled instance", () =>
     Effect.gen(function* () {
       const h = yield* makeHarness();
@@ -322,9 +291,9 @@ it.layer(testLayer)("AntigravityDriver", (it) => {
           "gemini-test-high",
         ]);
         expect(snapshot.models[0]?.aliases).toContain(ANTIGRAVITY_DEFAULT_MODEL);
-        // The mock catalog is not in the manifest's current list, so it folds
-        // under the legacy section like an old Codex model would.
-        expect(snapshot.models.every((model) => model.isLegacy === true)).toBe(true);
+        // Google lists each account's models, so ones the manifest does not
+        // mark legacy stay current even when its current list omits them.
+        expect(snapshot.models.some((model) => model.isLegacy)).toBe(false);
         expect(snapshot.slashCommands.map((command) => command.name)).toEqual(["plan", "logout"]);
         expect(snapshot.supportsTextGeneration).toBe(true);
         h.controls.selected = h.second;
@@ -334,19 +303,21 @@ it.layer(testLayer)("AntigravityDriver", (it) => {
           { binaryPath: "", path: h.instancePath },
           { binaryPath: "", path: h.instancePath },
         ]);
-        const nativeLaunches = h.launches.filter((launch) => launch.harnessPath !== undefined);
+        const nativeLaunches = h.launches.filter((launch) => launch.agent);
         expect(nativeLaunches.map((launch) => launch.command)).toEqual([
           h.first.executablePath,
           h.second.executablePath,
         ]);
-        expect(nativeLaunches.map((launch) => launch.harnessPath)).toEqual([
-          h.first.harnessPath,
-          h.second.harnessPath,
-        ]);
         for (const launch of nativeLaunches) {
-          expect(launch.args).toEqual(hostPlatform === "linux" ? ["--uid="] : []);
-          expect(launch.profileDirectory).toBe(h.profileDirectory);
+          expect(launch.args).toEqual([
+            "acp",
+            "--gemini-dir",
+            h.profileDirectory,
+            "--app-data-dir",
+            "antigravity-acp",
+          ]);
           expect(launch.forceFileStorage).toBe("1");
+          expect(launch.autoUpdate).toBe("true");
           expect(launch.extendEnv).toBe(false);
         }
         for (const launch of h.launches) expect(launch.credentialKeys).toEqual([]);
@@ -389,7 +360,7 @@ it.layer(testLayer)("AntigravityDriver", (it) => {
           label: "Gemini API key",
         });
         expect(snapshot.models.length).toBeGreaterThan(0);
-        const nativeLaunches = h.launches.filter((launch) => launch.harnessPath !== undefined);
+        const nativeLaunches = h.launches.filter((launch) => launch.agent);
         expect(nativeLaunches.map((launch) => launch.geminiApiKey)).toEqual(["fixture-gemini-key"]);
         const requests = yield* h.readRequests;
         expect(
@@ -406,7 +377,7 @@ it.layer(testLayer)("AntigravityDriver", (it) => {
       const h = yield* makeHarness({ config: { authMethod: "gemini-api-key" } });
       const error = yield* h.refresh().pipe(Effect.flip);
       expect(error.detail).toContain("API key");
-      expect(h.launches.filter((launch) => launch.harnessPath !== undefined)).toEqual([]);
+      expect(h.launches.filter((launch) => launch.agent)).toEqual([]);
     }).pipe(Effect.scoped),
   );
 
@@ -469,26 +440,6 @@ it.layer(testLayer)("AntigravityDriver", (it) => {
       expect(h.releases).toEqual([h.first.version]);
       yield* h.assertClosed;
     }).pipe(Effect.scoped),
-  );
-
-  it.effect.skipIf(windowsHost)(
-    "gives each process its own temp directory and removes it when the process closes",
-    () =>
-      Effect.gen(function* () {
-        const h = yield* makeHarness();
-        const tempRoot = h.directories.runtimeTemp;
-        yield* h.refresh();
-        yield* h.refresh();
-        const directories = h.launches.flatMap((launch) =>
-          launch.tempDirectory === undefined ? [] : [launch.tempDirectory],
-        );
-        expect(directories).toHaveLength(2);
-        for (const directory of directories) {
-          expect(h.path.dirname(directory)).toBe(tempRoot);
-        }
-        expect(new Set(directories).size).toBe(2);
-        yield* h.assertClosed;
-      }).pipe(Effect.scoped),
   );
 
   it.effect.skipIf(windowsHost)(

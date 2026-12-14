@@ -69,8 +69,12 @@ function nativeToolUpdate(
   return { ...event, toolCall: mergeToolCallState(previous, event.toolCall) };
 }
 
+const legacyModes = ["default", "auto_edit", "yolo"];
+
 const makeHarness = Effect.fn("makeAntigravityAdapterHarness")(function* (options?: {
   readonly enabled?: boolean;
+  /** Session modes the runtime offers. Defaults to the standalone server's. */
+  readonly modes?: ReadonlyArray<string>;
   readonly holdCancel?: boolean;
   readonly holdClose?: boolean;
   readonly holdDispatch?: boolean;
@@ -177,6 +181,15 @@ const makeHarness = Effect.fn("makeAntigravityAdapterHarness")(function* (option
       Effect.sync(() => {
         calls.push(`mode:${mode}`);
         return {};
+      }),
+    getModeState: Effect.sync(() => ({
+      currentModeId: "default",
+      availableModes: (options?.modes ?? legacyModes).map((id) => ({ id, name: id })),
+    })),
+    setConfigOption: (configId, value) =>
+      Effect.sync(() => {
+        calls.push(`config:${configId}=${String(value)}`);
+        return { configOptions: configOptions() };
       }),
     getEvents: () => Stream.fromQueue(runtimeEvents),
     drainEvents,
@@ -526,6 +539,25 @@ it.layer(layer)("AntigravityAdapter", (it) => {
       expect(yield* Fiber.join(permission)).toEqual({
         outcome: { outcome: "selected", optionId: "native:deny" },
       });
+    }),
+  );
+
+  it.effect("answers native requests itself in full access when the CLI has no yolo mode", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ modes: ["default", "accept-edits", "plan"] });
+      yield* h.adapter.startSession({ threadId, cwd: process.cwd(), runtimeMode: "full-access" });
+      expect(h.calls).toContain("mode:default");
+      const response = yield* h.invokePermission({
+        sessionId: nativeSessionId,
+        toolCall: { toolCallId: "write-1", kind: "edit", title: "Write probe.txt" },
+        options: [
+          { optionId: "native:always", name: "Always", kind: "allow_always" },
+          { optionId: "native:allow", name: "Allow", kind: "allow_once" },
+          { optionId: "native:deny", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      expect(response).toEqual({ outcome: { outcome: "selected", optionId: "native:allow" } });
+      expect(h.seen.some((event) => event.type === "request.opened")).toBe(false);
     }),
   );
 

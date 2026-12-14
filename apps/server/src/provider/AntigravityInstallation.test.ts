@@ -3,7 +3,6 @@ import { expect, it } from "@effect/vitest";
 import {
   HostProcessArchitecture,
   HostProcessEnvironment,
-  HostProcessIsExecutable,
   HostProcessPlatform,
 } from "@t3tools/shared/hostProcess";
 import * as Deferred from "effect/Deferred";
@@ -22,6 +21,8 @@ import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientResponse } from "effect/unstable/http";
 import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
 import * as NodeCrypto from "node:crypto";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - test archives are built in memory.
+import * as NodeZlib from "node:zlib";
 
 import {
   makeAntigravityInstallation,
@@ -29,32 +30,45 @@ import {
   type AntigravityInstallation,
   type AntigravityInstallationOptions,
 } from "./AntigravityInstallation.ts";
-import { ANTIGRAVITY_AUTH_BROWSER_MARKER } from "./antigravityAuthSupport.ts";
 import type { AntigravityReleaseAsset } from "./antigravityRelease.ts";
 
 const serverContents = "antigravity runtime\n";
-const harnessContents = "local harness\n";
 const previousReleaseId = "1".repeat(64);
 const previousVersion = "fixture-old";
 const encodeJsonString = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
-// Small ZIPs made with Python's zipfile module. The unsafe entries are intentional.
-const zipFixtures = {
-  complete:
-    "UEsDBBQAAAAIAAAAIl1zEy/oFAAAABQAAAASAAAAYWd5X2FjcF9zZXJ2ZXIucGFyS8wryUwvSizLLKlUKCoFcnJTuQBQSwMEFAAAAAgAAAAiXV9yAykQAAAADgAAABUAAABsb2NhbGhhcm5lc3NfZXh0ZXJuYWzLyU9OzFHISCzKSy0u5gIAUEsBAhQDFAAAAAgAAAAiXXMTL+gUAAAAFAAAABIAAAAAAAAAAAAAAO2BAAAAAGFneV9hY3Bfc2VydmVyLnBhclBLAQIUAxQAAAAIAAAAIl1fcgMpEAAAAA4AAAAVAAAAAAAAAAAAAADtgUQAAABsb2NhbGhhcm5lc3NfZXh0ZXJuYWxQSwUGAAAAAAIAAgCDAAAAhwAAAAAA",
-  missingHarness:
-    "UEsDBBQAAAAIAAAAIl1zEy/oFAAAABQAAAASAAAAYWd5X2FjcF9zZXJ2ZXIucGFyS8wryUwvSizLLKlUKCoFcnJTuQBQSwECFAMUAAAACAAAACJdcxMv6BQAAAAUAAAAEgAAAAAAAAAAAAAA7YEAAAAAYWd5X2FjcF9zZXJ2ZXIucGFyUEsFBgAAAAABAAEAQAAAAEQAAAAAAA==",
-  duplicate:
-    "UEsDBBQAAAAIAAAAIl1zEy/oFAAAABQAAAASAAAAYWd5X2FjcF9zZXJ2ZXIucGFyS8wryUwvSizLLKlUKCoFcnJTuQBQSwMEFAAAAAgAAAAiXXMTL+gUAAAAFAAAABIAAABhZ3lfYWNwX3NlcnZlci5wYXJLzCvJTC9KLMssqVQoKgVyclO5AFBLAQIUAxQAAAAIAAAAIl1zEy/oFAAAABQAAAASAAAAAAAAAAAAAADtgQAAAABhZ3lfYWNwX3NlcnZlci5wYXJQSwECFAMUAAAACAAAACJdcxMv6BQAAAAUAAAAEgAAAAAAAAAAAAAA7YFEAAAAYWd5X2FjcF9zZXJ2ZXIucGFyUEsFBgAAAAACAAIAgAAAAIgAAAAAAA==",
-  traversal:
-    "UEsDBBQAAAAIAAAAIl1zEy/oFAAAABQAAAAVAAAALi5cYWd5X2FjcF9zZXJ2ZXIucGFyS8wryUwvSizLLKlUKCoFcnJTuQBQSwMEFAAAAAgAAAAiXV9yAykQAAAADgAAABUAAABsb2NhbGhhcm5lc3NfZXh0ZXJuYWzLyU9OzFHISCzKSy0u5gIAUEsBAhQDFAAAAAgAAAAiXXMTL+gUAAAAFAAAABUAAAAAAAAAAAAAAO2BAAAAAC4uXGFneV9hY3Bfc2VydmVyLnBhclBLAQIUAxQAAAAIAAAAIl1fcgMpEAAAAA4AAAAVAAAAAAAAAAAAAADtgUcAAABsb2NhbGhhcm5lc3NfZXh0ZXJuYWxQSwUGAAAAAAIAAgCGAAAAigAAAAAA",
-  symlink:
-    "UEsDBBQAAAAIAAAAIl1zEy/oFAAAABQAAAASAAAAYWd5X2FjcF9zZXJ2ZXIucGFyS8wryUwvSizLLKlUKCoFcnJTuQBQSwMEFAAAAAgAAAAiXV9yAykQAAAADgAAABUAAABsb2NhbGhhcm5lc3NfZXh0ZXJuYWzLyU9OzFHISCzKSy0u5gIAUEsBAhQDFAAAAAgAAAAiXXMTL+gUAAAAFAAAABIAAAAAAAAAAAAAAO2BAAAAAGFneV9hY3Bfc2VydmVyLnBhclBLAQIUAxQAAAAIAAAAIl1fcgMpEAAAAA4AAAAVAAAAAAAAAAAAAAD/oUQAAABsb2NhbGhhcm5lc3NfZXh0ZXJuYWxQSwUGAAAAAAIAAgCDAAAAhwAAAAAA",
-  oversizedMember:
-    "UEsDBBQAAAAIAAAAIl0WGThFFQAAABUAAAASAAAAYWd5X2FjcF9zZXJ2ZXIucGFyS8wryUwvSizLLKlUKCoFcnJTuSoAUEsDBBQAAAAIAAAAIl1fcgMpEAAAAA4AAAAVAAAAbG9jYWxoYXJuZXNzX2V4dGVybmFsy8lPTsxRyEgsykstLuYCAFBLAQIUAxQAAAAIAAAAIl0WGThFFQAAABUAAAASAAAAAAAAAAAAAADtgQAAAABhZ3lfYWNwX3NlcnZlci5wYXJQSwECFAMUAAAACAAAACJdX3IDKRAAAAAOAAAAFQAAAAAAAAAAAAAA7YFFAAAAbG9jYWxoYXJuZXNzX2V4dGVybmFsUEsFBgAAAAACAAIAgwAAAIgAAAAAAA==",
-  windows:
-    "UEsDBBQAAAAIAAAAIl1zEy/oFAAAABQAAAASAAAAYWd5X2FjcF9zZXJ2ZXIuZXhlS8wryUwvSizLLKlUKCoFcnJTuQBQSwMEFAAAAAgAAAAiXV9yAykQAAAADgAAABkAAABsb2NhbGhhcm5lc3NfZXh0ZXJuYWwuZXhly8lPTsxRyEgsykstLuYCAFBLAQIUAxQAAAAIAAAAIl1zEy/oFAAAABQAAAASAAAAAAAAAAAAAADtgQAAAABhZ3lfYWNwX3NlcnZlci5leGVQSwECFAMUAAAACAAAACJdX3IDKRAAAAAOAAAAGQAAAAAAAAAAAAAA7YFEAAAAbG9jYWxoYXJuZXNzX2V4dGVybmFsLmV4ZVBLBQYAAAAAAgACAIcAAACLAAAAAAA=",
-};
+interface TarEntry {
+  readonly name: string;
+  readonly contents?: string;
+  /** "0" is a regular file, "2" a symbolic link. */
+  readonly type?: "0" | "2";
+  readonly linkName?: string;
+}
+
+/** A minimal ustar archive, gzipped like Google's Linux and macOS releases. */
+function tarGz(entries: ReadonlyArray<TarEntry>) {
+  const blocks: Array<Buffer> = [];
+  for (const entry of entries) {
+    const body = Buffer.from(entry.contents ?? "");
+    const header = Buffer.alloc(512);
+    header.write(entry.name, 0, 100);
+    header.write("0000755\0", 100);
+    header.write("0000000\0", 108);
+    header.write("0000000\0", 116);
+    header.write(`${body.length.toString(8).padStart(11, "0")}\0`, 124);
+    header.write("00000000000\0", 136);
+    header.write("        ", 148);
+    header.write(entry.type ?? "0", 156);
+    if (entry.linkName) header.write(entry.linkName, 157, 100);
+    header.write("ustar\0", 257);
+    header.write("00", 263);
+    const checksum = header.reduce((sum, byte) => sum + byte, 0);
+    header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148);
+    blocks.push(header, body, Buffer.alloc((512 - (body.length % 512)) % 512));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return NodeZlib.gzipSync(Buffer.concat(blocks));
+}
 
 // The installation checks POSIX exec bits off the real filesystem unless the
 // platform is win32, so a linux platform mock cannot pass on NTFS. Default to
@@ -62,13 +76,14 @@ const zipFixtures = {
 // mechanics, which are the same on every platform.
 const hostPlatform: NodeJS.Platform =
   HostProcessPlatform.defaultValue() === "win32" ? "win32" : "linux";
-const completeArchive = Buffer.from(
-  hostPlatform === "win32" ? zipFixtures.windows : zipFixtures.complete,
-  "base64",
-);
-const executableName = hostPlatform === "win32" ? "agy_acp_server.exe" : "agy_acp_server.par";
-const harnessName =
-  hostPlatform === "win32" ? "localharness_external.exe" : "localharness_external";
+const archiveExecutable = "antigravity";
+// Windows releases are the executable itself.
+const windowsArchive = Buffer.from(serverContents);
+const completeArchive =
+  hostPlatform === "win32"
+    ? windowsArchive
+    : tarGz([{ name: archiveExecutable, contents: serverContents }]);
+const executableName = hostPlatform === "win32" ? "agy.exe" : archiveExecutable;
 
 function releaseAsset(
   archive: Uint8Array = completeArchive,
@@ -76,16 +91,13 @@ function releaseAsset(
 ) {
   return {
     version: "fixture-new",
-    url: "https://dl.google.com/antigravity-test.zip",
+    url: "https://storage.googleapis.com/antigravity-test",
     sha256: NodeCrypto.createHash("sha256").update(archive).digest("hex"),
     archiveBytes: archive.byteLength,
+    format: platform === "win32" ? "executable" : "tar.gz",
     executable: {
-      name: platform === "win32" ? "agy_acp_server.exe" : "agy_acp_server.par",
+      name: platform === "win32" ? "agy.exe" : archiveExecutable,
       bytes: Buffer.byteLength(serverContents),
-    },
-    harness: {
-      name: platform === "win32" ? "localharness_external.exe" : "localharness_external",
-      bytes: Buffer.byteLength(harnessContents),
     },
   } satisfies AntigravityReleaseAsset;
 }
@@ -102,16 +114,12 @@ const writeRelease = Effect.fn("test.writeAntigravityRelease")(function* (
   yield* fs.writeFileString(path.join(directory, asset.executable.name), serverContents, {
     mode: 0o755,
   });
-  yield* fs.writeFileString(path.join(directory, asset.harness.name), harnessContents, {
-    mode: 0o755,
-  });
   yield* fs.writeFileString(
     path.join(directory, ".install-complete.json"),
     encodeJsonString({
       releaseId: asset.sha256,
       version: asset.version,
       executable: asset.executable,
-      harness: asset.harness,
     }),
   );
   if (active) {
@@ -147,7 +155,7 @@ const makeHarness = Effect.fn("test.makeAntigravityInstallation")(function* (
   const platform = options.platform ?? hostPlatform;
   const archive = options.archive ?? completeArchive;
   const asset = options.asset === undefined ? releaseAsset(archive, platform) : options.asset;
-  const managedDirectory = path.join(baseDir, "tools", "antigravity-acp", `${platform}-x64`);
+  const managedDirectory = path.join(baseDir, "tools", "antigravity-cli", `${platform}-x64`);
   if (options.previous) {
     yield* writeRelease(managedDirectory, {
       ...releaseAsset(archive, platform),
@@ -238,25 +246,11 @@ const expectPreviousRelease = Effect.fn("test.expectPreviousAntigravityRelease")
     path.join(installation.managedDirectory, "versions", previousReleaseId),
   );
   expect(yield* fs.readFileString(resolved.executablePath)).toBe(serverContents);
-  expect(yield* fs.readFileString(resolved.harnessPath)).toBe(harnessContents);
   expect((yield* installation.state).installedVersion).toBe(previousVersion);
 });
 
 it.layer(NodeServices.layer)("Antigravity installation", (it) => {
-  it.effect("reports missing Node before downloading the standalone provider runtime", () =>
-    Effect.gen(function* () {
-      const { installation, requests, validations } = yield* makeHarness();
-      yield* installation.start;
-      expect(yield* terminalState(installation)).toMatchObject({
-        phase: "failed",
-        message: expect.stringContaining("Install Node.js"),
-      });
-      expect(requests).toEqual([]);
-      expect(validations).toEqual([]);
-    }).pipe(Effect.provideService(HostProcessIsExecutable, true)),
-  );
-
-  it.effect("verifies both files before activating a streamed download", () =>
+  it.effect("verifies the executable before activating a streamed download", () =>
     Effect.gen(function* () {
       const enteredValidation = yield* Deferred.make<void>();
       const finishValidation = yield* Deferred.make<void>();
@@ -282,7 +276,6 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
       expect(validation?.version).toBe("fixture-new");
       if (!validation) return yield* Effect.die("Expected runtime validation.");
       expect(yield* fs.readFileString(validation.executable.executablePath)).toBe(serverContents);
-      expect(yield* fs.readFileString(validation.executable.harnessPath)).toBe(harnessContents);
 
       yield* Deferred.succeed(finishValidation, undefined);
       expect(yield* terminalState(installation)).toMatchObject({
@@ -294,9 +287,8 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
       yield* Deferred.await(stagingReleased);
       const selected = yield* installation.resolve();
       expect(selected).toMatchObject({ source: "managed", version: "fixture-new" });
-      expect(path.dirname(selected.harnessPath)).toBe(path.dirname(selected.executablePath));
+      expect(path.basename(selected.executablePath)).toBe(executableName);
       expect(yield* fs.readFileString(selected.executablePath)).toBe(serverContents);
-      expect(yield* fs.readFileString(selected.harnessPath)).toBe(harnessContents);
       expect(yield* fs.readDirectory(path.join(installation.managedDirectory, "versions"))).toEqual(
         expect.arrayContaining([previousReleaseId, releaseAsset().sha256]),
       );
@@ -307,14 +299,19 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
   it.effect.each([
     {
       name: "the expected release",
-      agentName: "antigravity-acp",
+      authMethod: "oauth-personal",
       version: "fixture-new",
       valid: true,
     },
-    { name: "a different agent", agentName: "other-agent", version: "fixture-new", valid: false },
+    {
+      name: "a release without Google sign-in",
+      authMethod: "gemini-api-key",
+      version: "fixture-new",
+      valid: false,
+    },
     {
       name: "a different version",
-      agentName: "antigravity-acp",
+      authMethod: "oauth-personal",
       version: "other-version",
       valid: false,
     },
@@ -333,17 +330,19 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
       const methods: string[] = [];
       const profiles = new Set<string>();
       let closedRuntimes = 0;
+      const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const spawner = ChildProcessSpawner.make(
         Effect.fn("test.spawnAntigravityValidator")(function* (command) {
           if (command._tag !== "StandardCommand") {
             return yield* Effect.die("Expected one validation process.");
           }
-          const profile = command.options.env?.GEMINI_HOME;
-          if (!profile) return yield* Effect.die("Expected a disposable validation profile.");
+          // The archive is listed and extracted with the system tar.
+          if (command.command === "tar") return yield* realSpawner.spawn(command);
+          const profile = command.args[command.args.indexOf("--gemini-dir") + 1];
+          if (command.args[0] !== "acp" || !profile) {
+            return yield* Effect.die("Expected a disposable validation profile.");
+          }
           profiles.add(profile);
-          const helper = command.args[0] === "-e";
-          // The runtime unpacks straight into the disposable profile.
-          if (!helper) expect(command.options.env?.TMPDIR).toBe(profile);
           const output = yield* Queue.unbounded<Uint8Array>();
           const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
           const terminate = Deferred.succeed(exited, ChildProcessSpawner.ExitCode(0)).pipe(
@@ -354,16 +353,14 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
               Effect.andThen(Queue.shutdown(output)),
               Effect.andThen(
                 Effect.sync(() => {
-                  if (!helper) closedRuntimes += 1;
+                  closedRuntimes += 1;
                 }),
               ),
             ),
           );
           return ChildProcessSpawner.makeHandle({
-            pid: ChildProcessSpawner.ProcessId(helper ? 1 : 2),
-            exitCode: helper
-              ? Effect.succeed(ChildProcessSpawner.ExitCode(0))
-              : Deferred.await(exited),
+            pid: ChildProcessSpawner.ProcessId(2),
+            exitCode: Deferred.await(exited),
             isRunning: Deferred.isDone(exited).pipe(Effect.map((done) => !done)),
             kill: () => terminate,
             unref: Effect.succeed(Effect.void),
@@ -383,13 +380,16 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
                         ? {
                             result: {
                               protocolVersion: 1,
-                              agentInfo: { name: testCase.agentName, version: testCase.version },
+                              agentInfo: {
+                                name: "Antigravity ACP Server",
+                                version: testCase.version,
+                              },
                               agentCapabilities: {
                                 loadSession: true,
                                 sessionCapabilities: { resume: {} },
                                 auth: { logout: {} },
                               },
-                              authMethods: [{ id: "oauth-personal", name: "Google" }],
+                              authMethods: [{ id: testCase.authMethod, name: "Google" }],
                             },
                           }
                         : {
@@ -403,14 +403,8 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
                 );
               }),
             ),
-            stdout: helper ? Stream.empty : Stream.fromQueue(output),
-            stderr: helper
-              ? Stream.make(
-                  encoder.encode(
-                    `${ANTIGRAVITY_AUTH_BROWSER_MARKER}${encodeJsonString(command.args.at(-1))}\n`,
-                  ),
-                )
-              : Stream.empty,
+            stdout: Stream.fromQueue(output),
+            stderr: Stream.empty,
             all: Stream.empty,
             getInputFd: () => Sink.drain,
             getOutputFd: () => Stream.empty,
@@ -464,11 +458,36 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
       asset: releaseAsset(),
     },
     { name: "wrong Content-Length", contentLength: completeArchive.byteLength + 1 },
-    { name: "missing harness", archive: Buffer.from(zipFixtures.missingHarness, "base64") },
-    { name: "duplicate executable", archive: Buffer.from(zipFixtures.duplicate, "base64") },
-    { name: "path traversal", archive: Buffer.from(zipFixtures.traversal, "base64") },
-    { name: "symbolic link", archive: Buffer.from(zipFixtures.symlink, "base64") },
-    { name: "oversized member", archive: Buffer.from(zipFixtures.oversizedMember, "base64") },
+    ...(hostPlatform === "win32"
+      ? []
+      : [
+          {
+            name: "an extra member",
+            archive: tarGz([
+              { name: archiveExecutable, contents: serverContents },
+              { name: "other", contents: "other" },
+            ]),
+          },
+          {
+            name: "duplicate executable",
+            archive: tarGz([
+              { name: archiveExecutable, contents: serverContents },
+              { name: archiveExecutable, contents: serverContents },
+            ]),
+          },
+          {
+            name: "path traversal",
+            archive: tarGz([{ name: `../${archiveExecutable}`, contents: serverContents }]),
+          },
+          {
+            name: "symbolic link",
+            archive: tarGz([{ name: archiveExecutable, type: "2", linkName: "/etc/passwd" }]),
+          },
+          {
+            name: "oversized member",
+            archive: tarGz([{ name: archiveExecutable, contents: `${serverContents}x` }]),
+          },
+        ]),
   ])("rejects $name before runtime validation", (options) =>
     Effect.gen(function* () {
       const { installation, validations, stagingReleased, fs, path } = yield* makeHarness({
@@ -488,97 +507,99 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
     }),
   );
 
-  it.effect.each(["download", "extract", "active pointer"] as const)(
-    "preserves the old runtime after an ENOSPC error during %s",
-    (stage) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const noSpace = PlatformError.systemError({
-          _tag: "Unknown",
-          module: "FileSystem",
-          method: "write",
-          description: "ENOSPC: no space left on device",
-        });
-        const fileSystem = FileSystem.FileSystem.of({
-          ...fs,
-          sink: (target, options) =>
-            (stage === "download" && target.endsWith("download.zip")) ||
-            (stage === "extract" && target.endsWith(executableName))
-              ? fs.sink(target, options).pipe(Sink.mapInputEffect(() => Effect.fail(noSpace)))
-              : fs.sink(target, options),
-          writeFileString: (target, content, options) =>
-            stage === "active pointer" && target.endsWith("contents.tmp")
-              ? Effect.fail(noSpace)
-              : fs.writeFileString(target, content, options),
-        });
-        const { installation, stagingReleased, path } = yield* makeHarness({
-          previous: true,
-          fileSystem,
-        });
-        yield* installation.start;
-        expect((yield* terminalState(installation)).phase).toBe("failed");
-        yield* Deferred.await(stagingReleased);
-        yield* expectPreviousRelease(installation);
-        expect(
-          (yield* fs.readDirectory(path.join(installation.managedDirectory, "versions"))).some(
-            (name) => name.startsWith(".install-"),
-          ),
-        ).toBe(false);
-        expect(yield* fs.readDirectory(installation.managedDirectory)).toEqual([
-          "active.json",
-          "versions",
-        ]);
-      }),
+  it.effect.each(
+    hostPlatform === "win32"
+      ? (["download", "active pointer"] as const)
+      : (["download", "extract", "active pointer"] as const),
+  )("preserves the old runtime after an ENOSPC error during %s", (stage) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const noSpace = PlatformError.systemError({
+        _tag: "Unknown",
+        module: "FileSystem",
+        method: "write",
+        description: "ENOSPC: no space left on device",
+      });
+      const fileSystem = FileSystem.FileSystem.of({
+        ...fs,
+        sink: (target, options) =>
+          (stage === "download" && target.endsWith("download")) ||
+          (stage === "extract" && target.endsWith(executableName))
+            ? fs.sink(target, options).pipe(Sink.mapInputEffect(() => Effect.fail(noSpace)))
+            : fs.sink(target, options),
+        writeFileString: (target, content, options) =>
+          stage === "active pointer" && target.endsWith("contents.tmp")
+            ? Effect.fail(noSpace)
+            : fs.writeFileString(target, content, options),
+      });
+      const { installation, stagingReleased, path } = yield* makeHarness({
+        previous: true,
+        fileSystem,
+      });
+      yield* installation.start;
+      expect((yield* terminalState(installation)).phase).toBe("failed");
+      yield* Deferred.await(stagingReleased);
+      yield* expectPreviousRelease(installation);
+      expect(
+        (yield* fs.readDirectory(path.join(installation.managedDirectory, "versions"))).some(
+          (name) => name.startsWith(".install-"),
+        ),
+      ).toBe(false);
+      expect(yield* fs.readDirectory(installation.managedDirectory)).toEqual([
+        "active.json",
+        "versions",
+      ]);
+    }),
   );
 
-  it.effect.each(["downloading", "extracting", "verifying"] as const)(
-    "cancels during %s and waits for open resources to close",
-    (phase) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const entered = yield* Deferred.make<void>();
-        const release = yield* Deferred.make<void>();
-        const interrupted = yield* Deferred.make<void>();
-        const barrier = Deferred.succeed(entered, undefined).pipe(
-          Effect.andThen(Deferred.await(release)),
-          Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
-        );
-        const { installation, stagingReleased, path, validations } = yield* makeHarness({
-          previous: true,
-          body:
-            phase === "downloading"
-              ? Stream.concat(
-                  Stream.make(completeArchive.subarray(0, 31)),
-                  Stream.fromEffect(barrier.pipe(Effect.as(completeArchive.subarray(31)))),
-                )
-              : undefined,
-          validate: phase === "verifying" ? () => barrier : undefined,
-          fileSystem: FileSystem.FileSystem.of({
-            ...fs,
-            sink: (target, options) =>
-              phase === "extracting" && target.endsWith(executableName)
-                ? fs
-                    .sink(target, options)
-                    .pipe(
-                      Sink.mapInputEffect((chunk: Uint8Array) => barrier.pipe(Effect.as(chunk))),
-                    )
-                : fs.sink(target, options),
-          }),
-        });
-        const started = yield* installation.start;
-        yield* Deferred.await(entered);
-        expect((yield* installation.state).phase).toBe(phase);
-        expect(
-          (yield* installation.cancel(started.operationId ?? "missing-operation-id")).phase,
-        ).toBe("cancelled");
-        yield* Deferred.await(interrupted);
-        yield* Deferred.await(stagingReleased);
-        yield* expectPreviousRelease(installation);
-        expect(validations).toHaveLength(phase === "verifying" ? 1 : 0);
-        expect(
-          yield* fs.readDirectory(path.join(installation.managedDirectory, "versions")),
-        ).toEqual([previousReleaseId]);
-      }),
+  it.effect.each(
+    hostPlatform === "win32"
+      ? (["downloading", "verifying"] as const)
+      : (["downloading", "extracting", "verifying"] as const),
+  )("cancels during %s and waits for open resources to close", (phase) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const interrupted = yield* Deferred.make<void>();
+      const barrier = Deferred.succeed(entered, undefined).pipe(
+        Effect.andThen(Deferred.await(release)),
+        Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
+      );
+      const { installation, stagingReleased, path, validations } = yield* makeHarness({
+        previous: true,
+        body:
+          phase === "downloading"
+            ? Stream.concat(
+                Stream.make(completeArchive.subarray(0, 31)),
+                Stream.fromEffect(barrier.pipe(Effect.as(completeArchive.subarray(31)))),
+              )
+            : undefined,
+        validate: phase === "verifying" ? () => barrier : undefined,
+        fileSystem: FileSystem.FileSystem.of({
+          ...fs,
+          sink: (target, options) =>
+            phase === "extracting" && target.endsWith(executableName)
+              ? fs
+                  .sink(target, options)
+                  .pipe(Sink.mapInputEffect((chunk: Uint8Array) => barrier.pipe(Effect.as(chunk))))
+              : fs.sink(target, options),
+        }),
+      });
+      const started = yield* installation.start;
+      yield* Deferred.await(entered);
+      expect((yield* installation.state).phase).toBe(phase);
+      expect(
+        (yield* installation.cancel(started.operationId ?? "missing-operation-id")).phase,
+      ).toBe("cancelled");
+      yield* Deferred.await(interrupted);
+      yield* Deferred.await(stagingReleased);
+      yield* expectPreviousRelease(installation);
+      expect(validations).toHaveLength(phase === "verifying" ? 1 : 0);
+      expect(yield* fs.readDirectory(path.join(installation.managedDirectory, "versions"))).toEqual(
+        [previousReleaseId],
+      );
+    }),
   );
 
   it.effect.each([
@@ -715,18 +736,20 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
   // Real posix executables in a real temp dir, resolved by a linux-mocked
   // PATH walk; a Windows temp path cannot be split on `:`.
   it.effect.skipIf(HostProcessPlatform.defaultValue() === "win32")(
-    "honors explicit paths and reports invalid overrides without falling back",
+    "honors explicit paths, checks the CLI version and reports invalid overrides without falling back",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-path-test-" });
         const externalDirectory = path.join(baseDir, "external");
-        const externalExecutable = path.join(externalDirectory, executableName);
-        const externalHarness = path.join(externalDirectory, harnessName);
+        const externalExecutable = path.join(externalDirectory, "agy");
+        const oldExecutable = path.join(externalDirectory, "agy-old");
+        const otherExecutable = path.join(externalDirectory, "other");
         yield* fs.makeDirectory(externalDirectory);
-        yield* fs.writeFileString(externalExecutable, "external server", { mode: 0o755 });
-        yield* fs.writeFileString(externalHarness, "external harness", { mode: 0o755 });
+        yield* fs.writeFileString(externalExecutable, "#!/bin/sh\necho 1.5.29\n", { mode: 0o755 });
+        yield* fs.writeFileString(oldExecutable, "#!/bin/sh\necho 1.4.5\n", { mode: 0o755 });
+        yield* fs.writeFileString(otherExecutable, "#!/bin/sh\necho hello\n", { mode: 0o755 });
         const { installation } = yield* makeHarness({
           baseDir,
           path: externalDirectory,
@@ -740,14 +763,17 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
         expect(yield* installation.resolve(externalExecutable)).toMatchObject({
           executablePath: externalExecutable,
           source: "override",
+          version: "1.5.29",
           managedVersionDirectory: null,
         });
-        expect(yield* installation.resolve(executableName)).toMatchObject({
-          source: "override",
-        });
-        yield* fs.remove(externalHarness);
-        expect(yield* installation.resolve(externalExecutable).pipe(Effect.flip)).toMatchObject({
+        expect(yield* installation.resolve("agy")).toMatchObject({ source: "override" });
+        expect(yield* installation.resolve(oldExecutable).pipe(Effect.flip)).toMatchObject({
           operation: "resolve",
+          detail: expect.stringContaining("too old"),
+        });
+        expect(yield* installation.resolve(otherExecutable).pipe(Effect.flip)).toMatchObject({
+          operation: "resolve",
+          detail: expect.stringContaining("not the Antigravity CLI"),
         });
         expect(
           yield* installation.resolve(path.join(baseDir, "missing")).pipe(Effect.flip),
@@ -755,11 +781,11 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
           operation: "resolve",
         });
         yield* expectPreviousRelease(installation);
-        yield* fs.writeFileString(externalHarness, "external harness", { mode: 0o755 });
         yield* installation.remove();
         expect(yield* installation.resolve()).toMatchObject({
           source: "path",
           executablePath: externalExecutable,
+          version: "1.5.29",
         });
         const isolated = yield* makeHarness({ baseDir });
         expect(yield* isolated.installation.resolve().pipe(Effect.flip)).toMatchObject({
@@ -772,7 +798,7 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
           executablePath: externalExecutable,
         });
         expect(
-          yield* isolated.installation.resolve(executableName, { PATH: externalDirectory }),
+          yield* isolated.installation.resolve("agy", { PATH: externalDirectory }),
         ).toMatchObject({ source: "override", executablePath: externalExecutable });
       }),
   );
@@ -802,15 +828,14 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
       Effect.gen(function* () {
         const { installation, baseDir, fs, path } = yield* makeHarness({ previous: true });
         const previous = yield* installation.resolve();
-        yield* fs.remove(previous.harnessPath);
+        yield* fs.writeFileString(previous.executablePath, "truncated");
         const externalDirectory = path.join(baseDir, "external");
         yield* fs.makeDirectory(externalDirectory);
-        yield* fs.writeFileString(path.join(externalDirectory, executableName), "external server", {
-          mode: 0o755,
-        });
-        yield* fs.writeFileString(path.join(externalDirectory, harnessName), "external harness", {
-          mode: 0o755,
-        });
+        yield* fs.writeFileString(
+          path.join(externalDirectory, hostPlatform === "win32" ? "agy.exe" : "agy"),
+          "#!/bin/sh\necho 1.5.29\n",
+          { mode: 0o755 },
+        );
         const restarted = yield* makeHarness({ baseDir, path: externalDirectory });
         expect(yield* restarted.installation.state).toMatchObject({
           phase: "failed",
@@ -848,10 +873,8 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
         yield* fs.makeDirectory(externalDirectory);
         yield* fs.makeDirectory(profileDirectory, { recursive: true });
         const externalExecutable = path.join(externalDirectory, executableName);
-        const externalHarness = path.join(externalDirectory, harnessName);
         const profilePath = path.join(profileDirectory, "preferences.json");
         yield* fs.writeFileString(externalExecutable, "external server", { mode: 0o755 });
-        yield* fs.writeFileString(externalHarness, "external harness", { mode: 0o755 });
         yield* fs.writeFileString(profilePath, "{}");
         expect(
           yield* installation.remove([managed.executablePath]).pipe(Effect.flip),
@@ -866,7 +889,6 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
           installedVersion: null,
         });
         expect(yield* fs.readFileString(externalExecutable)).toBe("external server");
-        expect(yield* fs.readFileString(externalHarness)).toBe("external harness");
         expect(yield* fs.readFileString(profilePath)).toBe("{}");
       }),
   );
@@ -877,7 +899,7 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const archive = Buffer.from(zipFixtures.windows, "base64");
+        const archive = windowsArchive;
         const asset = releaseAsset(archive, "win32");
         let denyPointerRename = true;
         const renameTargets: string[] = [];

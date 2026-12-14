@@ -16,6 +16,7 @@ import {
   type ThreadId,
   type TurnCompletedPayload,
 } from "@t3tools/contracts";
+import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import * as Cause from "effect/Cause";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
@@ -63,6 +64,8 @@ import { makeAcpNativeLoggerFactory } from "../acp/AcpNativeLogging.ts";
 import { parsePermissionRequest, type AcpToolCallState } from "../acp/AcpRuntimeModel.ts";
 import type * as AcpSessionRuntime from "../acp/AcpSessionRuntime.ts";
 import {
+  ANTIGRAVITY_THINKING_OPTION_ID,
+  antigravityAutoApprovedOptionId,
   antigravityPermissionMode,
   antigravityModelOptions,
   applyAntigravityAcpModelSelection,
@@ -103,7 +106,9 @@ type Runtime = Pick<
   | "start"
   | "setMode"
   | "setModel"
+  | "setConfigOption"
   | "getConfigOptions"
+  | "getModeState"
   | "getEvents"
   | "drainEvents"
   | "prompt"
@@ -501,6 +506,15 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
       }).pipe(Effect.ensuring(Effect.sync(() => context.questions.delete(requestId))));
     }
 
+    const autoApprovedOptionId = antigravityAutoApprovedOptionId(
+      request,
+      context.session.runtimeMode,
+      yield* context.runtime.getModeState,
+    );
+    if (autoApprovedOptionId !== undefined) {
+      return { outcome: { outcome: "selected", optionId: autoApprovedOptionId } };
+    }
+
     const response = yield* Deferred.make<{
       decision: ProviderApprovalDecision;
       result: NativePermissionResponse;
@@ -849,9 +863,15 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
                 runtime,
                 model: input.modelSelection?.model,
                 defaultModel: yield* options.defaultModel ?? Effect.undefined,
+                thinkingLevel: getModelSelectionStringOptionValue(
+                  input.modelSelection,
+                  ANTIGRAVITY_THINKING_OPTION_ID,
+                ),
                 mapError: (cause) => cause,
               });
-              yield* runtime.setMode(antigravityPermissionMode(input.runtimeMode));
+              yield* runtime.setMode(
+                antigravityPermissionMode(input.runtimeMode, yield* runtime.getModeState),
+              );
               yield* options.onSessionStarted?.(started, cwd) ?? Effect.void;
               const createdAt = yield* nowIso;
               const session: ProviderSession = {
@@ -1071,9 +1091,18 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
           yield* applyAntigravityAcpModelSelection({
             runtime: context.runtime,
             model,
+            thinkingLevel: getModelSelectionStringOptionValue(
+              input.modelSelection,
+              ANTIGRAVITY_THINKING_OPTION_ID,
+            ),
             mapError: (cause) => cause,
           });
-          yield* context.runtime.setMode(antigravityPermissionMode(context.session.runtimeMode));
+          yield* context.runtime.setMode(
+            antigravityPermissionMode(
+              context.session.runtimeMode,
+              yield* context.runtime.getModeState,
+            ),
+          );
           context.session = {
             ...context.session,
             status: "running",

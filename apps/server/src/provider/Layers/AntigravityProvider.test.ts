@@ -204,6 +204,67 @@ describe("Antigravity model catalog", () => {
     expect(models.find((model) => model.isDefault)?.slug).toBe("gemini-3.8-flash");
   });
 
+  it("publishes each CLI model once with that model's thinking levels", () => {
+    const level = (value: string, name: string) => ({ value, name });
+    const cliModels = [
+      ["gemini-4-neon", "Gemini 4 Neon", ["high", "xhigh", "medium", "low"]],
+      ["gemini-4-carbon", "Gemini 4 Carbon", ["medium", "high", "low"]],
+      ["gemini-pro-orchestrator", "Orchestrator (Carbon)", []],
+      ["claude-opus-5-5", "Claude Opus 5.5", ["low", "medium", "high"]],
+    ] as const;
+    const models = buildAntigravityModelsFromSession({
+      configOptions: [
+        {
+          ...modelConfig,
+          currentValue: "gemini-4-neon",
+          options: cliModels.map(([value, name]) => ({ value, name })),
+        },
+        {
+          id: "thought_level",
+          name: "Thinking",
+          category: "thought_level",
+          type: "select",
+          currentValue: "high",
+          options: [
+            level("low", "Low"),
+            level("medium", "Medium"),
+            level("high", "High"),
+            level("xhigh", "Extra"),
+          ],
+        },
+      ],
+      models: {
+        currentModelId: "gemini-4-neon-high",
+        availableModels: cliModels.flatMap(([slug, name, levels]) =>
+          levels.length === 0
+            ? [{ modelId: slug, name }]
+            : levels.map((value) => ({ modelId: `${slug}-${value}`, name: `${name} (${value})` })),
+        ),
+      },
+    });
+    expect(models.map((model) => model.slug)).toEqual(cliModels.map(([slug]) => slug));
+    expect(models.find((model) => model.isDefault)?.slug).toBe("gemini-4-neon");
+    const thinking = (slug: string) =>
+      models.find((model) => model.slug === slug)?.capabilities?.optionDescriptors?.[0];
+    expect(thinking("gemini-4-neon")).toMatchObject({
+      id: "reasoningEffort",
+      type: "select",
+      options: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High", isDefault: true },
+        { id: "xhigh", label: "Extra high" },
+      ],
+    });
+    expect(thinking("gemini-4-carbon")).toMatchObject({
+      options: [{ id: "low" }, { id: "medium" }, { id: "high", isDefault: true }],
+    });
+    expect(thinking("gemini-pro-orchestrator")).toBeUndefined();
+    expect(thinking("claude-opus-5-5")).toMatchObject({
+      options: [{ id: "low" }, { id: "medium" }, { id: "high", isDefault: true }],
+    });
+  });
+
   it("uses legacy session models only when model config is absent", () => {
     const fromLegacy = buildAntigravityModelsFromSession({
       models: sessionSetupResult.models,

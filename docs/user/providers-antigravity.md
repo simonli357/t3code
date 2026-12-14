@@ -1,36 +1,27 @@
 # Antigravity
 
-T3 Code runs Google's official Antigravity ACP agent on your selected environment.
-It has its own sign-in, separate from the Antigravity IDE or CLI. Google controls
-which models and account access are available through this agent.
+T3 Code runs Google's Antigravity CLI (`agy acp`) on your selected environment.
+Each T3 Code Antigravity instance has its own sign-in, separate from the Antigravity
+IDE or your own `agy` sign-in. Google controls which models and account access are
+available.
 
 ## Set up Antigravity
 
 On web or desktop, open **Settings > Providers**, choose the environment that runs
-your project, and enable Antigravity. Install its runtime there, then choose
-**Sign in with Google** and complete the browser sign-in. Wait for T3 Code to confirm
-account access and load models before starting a thread. Provider setup is not
-available in the mobile app.
+your project, and enable Antigravity. If that environment has the Antigravity CLI
+1.5.1 or later on `PATH`, T3 Code uses it; otherwise install the runtime there.
+Then choose **Sign in with Google**, open the link, and sign in. Google shows a code
+on an Antigravity page: paste it into the field in T3 Code and choose **Continue**.
+This works from any device. Wait for T3 Code to confirm account access and load
+models before starting a thread. Provider setup is not available in the mobile app.
+
+The code is a temporary sign-in credential. Paste it only into the setup field of
+the client where you started sign-in. If the link expires, retry sign-in and use the
+new link.
 
 Installation continues if you leave settings or reconnect. Setup requires
 permission to operate the environment; update an older server if it does not offer
 Antigravity setup.
-
-### Sign in from a remote device
-
-Google returns to a `127.0.0.1` address. It can finish directly when your browser is
-on the environment's machine. From another device, the final page will usually
-fail to load because the sign-in listener is on the environment.
-
-Copy the full return address, including everything after `?`, into the return URL
-field in the web or desktop client where you started setup, then choose
-**Continue**. Keep the original address; do not replace it with the server's
-hostname. Only that T3 Code sign-in session can finish the attempt. If it expires,
-retry sign-in and use the new link.
-
-The return URL contains a temporary sign-in code. Paste it only into the setup
-field. A successful callback page alone does not confirm account access; wait for
-T3 Code's confirmation.
 
 ### Other sign-in methods
 
@@ -51,31 +42,30 @@ account.
 
 ## Runtime installation
 
-Managed installation supports Apple Silicon macOS, Linux x64 or ARM64, and Windows
-x64 or ARM64. Intel Macs can connect to a supported remote environment. Allow
-several GB of free disk space, especially on Linux.
+Managed installation downloads a pinned release of Google's CLI for macOS, Linux
+x64 or ARM64, and Windows x64 or ARM64. Allow about 1 GB of free disk space.
 
-### Use a manual installation
+### Use your own installation
 
-Download the archive for your environment from the [official ACP Registry][registry].
-Extract the ACP executable and its `localharness_external` helper into the same
-directory, at the same version. Make both executable on macOS or Linux; Windows
-uses `.exe` files.
-
-Set **Binary path** to the ACP executable on the environment and update it yourself.
-Leave the field blank to use the managed runtime, or a compatible executable on
-`PATH` if no managed runtime is installed.
+[Install the Antigravity CLI][install] on the environment. With **Binary path**
+blank, T3 Code uses the managed runtime if one is installed, and otherwise `agy`
+on `PATH`. Set **Binary path** to use a specific executable. T3 Code needs version
+1.5.1 or later and turns off the CLI's self-update for the processes it starts;
+update your own installation with `agy update`.
 
 ## Models and threads
 
-The model list comes from your Antigravity account and can differ from other
-Antigravity apps. A resumed thread keeps its selected model. If access to that
-model ends, select another available model before continuing.
+The model list comes from your Antigravity account, such as Gemini 4 Neon, Gemini 4
+Carbon, the Orchestrators, and Claude models. Models with thinking levels show a
+**Thinking** option in the model picker. A resumed thread keeps its selected model.
+If access to that model ends, select another available model before continuing.
+Threads started with Antigravity runtimes before the CLI cannot be resumed; start a
+new thread.
 
 Use Antigravity's native `/plan` command for planning. T3 Code's separate Plan mode
-is unavailable. Tool approvals follow [Permission modes](./permission-modes.md).
-Questions with fixed choices still need one of the offered answers, even in
-**Full access**.
+is unavailable. Tool approvals follow [Permission modes](./permission-modes.md); in
+**Full access**, T3 Code approves the CLI's tool requests. Questions with fixed
+choices still need one of the offered answers, even in **Full access**.
 
 T3 Code keeps conversation history and file diffs, but Antigravity cannot rewind
 its conversation. Reverting a thread or editing and resubmitting an earlier turn
@@ -131,7 +121,8 @@ is refused while the runtime is in use.
 ## Check access and troubleshoot
 
 A server restart keeps your Google sign-in. The provider shows the saved account
-until a session, a refresh, or a sign-out reports something new.
+until a session, a refresh, or a sign-out reports something new. Sign-ins made with
+runtimes before the CLI do not carry over: sign in again once.
 
 To check access and reload models, use **Refresh provider status** in web or desktop
 provider settings, or **Refresh models** in mobile thread settings. If asked to
@@ -141,5 +132,5 @@ If Google reports `SUBSCRIPTION_REQUIRED`, an account restriction, or a usage li
 follow the provider's message and any retry time. See [Google's account plans][plans]
 for eligibility.
 
-[registry]: https://github.com/agentclientprotocol/registry/blob/main/antigravity-acp/agent.json
+[install]: https://antigravity.google/docs/install/
 [plans]: https://antigravity.google/docs/plans

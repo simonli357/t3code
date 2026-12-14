@@ -18,13 +18,16 @@ import {
   type AntigravityAuthRuntime,
 } from "./AntigravityAuth.ts";
 import type { AcpSessionRuntimeStartResult } from "./acp/AcpSessionRuntime.ts";
+import { ANTIGRAVITY_CODE_REDIRECT_URI } from "./antigravityAuthSupport.ts";
 
 const instanceId = ProviderInstanceId.make("antigravity-auth-test");
 const owner = "t3-auth-session-owner";
 const otherOwner = "t3-auth-session-other";
 const authorizationUrl =
-  "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A51234%2F&state=test-state";
-const callbackUrl = "http://127.0.0.1:51234/?state=test-state&code=test-code";
+  "https://accounts.google.com/o/oauth2/auth?response_type=code" +
+  `&redirect_uri=${encodeURIComponent(ANTIGRAVITY_CODE_REDIRECT_URI)}&state=test-state`;
+const code = "4/0Ab-test-code";
+const pageUrl = `${ANTIGRAVITY_CODE_REDIRECT_URI}?state=test-state&code=4%2F0Ab-test-code`;
 
 const initialized = {
   protocolVersion: 1,
@@ -53,27 +56,27 @@ const phase = (auth: AntigravityAuth, value: ProviderAuthState["phase"], session
 
 const makeHarness = Effect.fn("makeAuthTestHarness")(function* (
   options: {
+    /** False for a method that authenticates without `--login`. */
     readonly interactive?: boolean;
     readonly authorizationUrls?: ReadonlyArray<string>;
     readonly supportsLogout?: boolean;
     readonly beforeInitialize?: Effect.Effect<void>;
-    readonly forwardCallback?: Effect.Effect<void, ProviderSetupError>;
   } = {},
 ) {
-  const authenticated = yield* Deferred.make<void, AcpErrors.AcpError>();
+  // Completes when `--login` has stored the sign-in.
+  const loggedIn = yield* Deferred.make<void, ProviderSetupError>();
   const discovered = yield* Deferred.make<void, AcpErrors.AcpError>();
   const closed = yield* Deferred.make<void>();
   const events: string[] = [];
+  const submitted: string[] = [];
   let receiveAuthorizationUrl:
     | ((url: string) => Effect.Effect<void, AcpErrors.AcpError>)
     | undefined;
-  let forwarded = 0;
   let catalog = ["previous-account-model"];
   const auth = yield* makeAntigravityAuth({
     instanceId,
-    makeRuntime: (input) =>
+    makeRuntime: () =>
       Effect.gen(function* () {
-        receiveAuthorizationUrl = input.onAuthorizationUrl;
         events.push("process-open");
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
@@ -92,18 +95,11 @@ const makeHarness = Effect.fn("makeAuthTestHarness")(function* (
             }),
           start: () =>
             Effect.gen(function* () {
-              events.push("authenticate");
-              if (options.interactive !== false && input.onAuthorizationUrl) {
-                for (const url of options.authorizationUrls ?? [authorizationUrl]) {
-                  yield* input.onAuthorizationUrl(url);
-                }
-              }
-              yield* Deferred.await(authenticated);
               events.push("session-new");
               yield* Deferred.await(discovered);
               return started;
             }),
-          request: (method) =>
+          request: (method: string) =>
             Effect.sync(() => {
               events.push(method);
               return {};
@@ -119,20 +115,34 @@ const makeHarness = Effect.fn("makeAuthTestHarness")(function* (
       catalog = [];
       events.push("catalog-cleared");
     }),
-    forwardCallback: () =>
-      options.forwardCallback ??
-      Effect.sync(() => {
-        forwarded += 1;
+    codeLogin: (input) =>
+      Effect.gen(function* () {
+        if (options.interactive === false) return undefined;
+        receiveAuthorizationUrl = input.onAuthorizationUrl;
+        events.push("login-open");
+        yield* Effect.addFinalizer(() =>
+          Effect.gen(function* () {
+            events.push("login-close");
+            yield* Deferred.succeed(closed, undefined);
+          }),
+        );
+        for (const url of options.authorizationUrls ?? [authorizationUrl]) {
+          yield* input.onAuthorizationUrl(url);
+        }
+        return {
+          submit: (response: string) => Effect.sync(() => submitted.push(response)),
+          completed: Deferred.await(loggedIn),
+        };
       }),
   });
   return {
     auth,
-    authenticated,
+    loggedIn,
     discovered,
     closed,
     events,
     catalog: () => catalog,
-    forwarded: () => forwarded,
+    submitted,
     receiveAuthorizationUrl: (url: string) =>
       Effect.suspend(() =>
         receiveAuthorizationUrl
@@ -143,34 +153,67 @@ const makeHarness = Effect.fn("makeAuthTestHarness")(function* (
 });
 
 it.layer(NodeServices.layer)("AntigravityAuth", (it) => {
-  it.effect("accepts the same authorization URL from stderr and stdout", () =>
+  it.effect("shows the Google link, sends the pasted code, then checks access and models", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const state = yield* harness.auth.controller.start(owner);
+      assert.isNotNull(state.flowId);
+      const waiting = yield* phase(harness.auth, "waiting");
+      assert.equal(waiting.authorizationUrl, authorizationUrl);
+      assert.include(waiting.message ?? "", "paste the code");
+
+      const other = yield* phase(harness.auth, "waiting", otherOwner);
+      assert.isNull(other.authorizationUrl);
+      assert.isNull(other.flowId);
+      const stolen = yield* harness.auth.controller
+        .complete(otherOwner, { flowId: state.flowId!, callbackUrl: code })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(stolen));
+      assert.deepEqual(harness.submitted, []);
+
+      const verifying = yield* harness.auth.controller.complete(owner, {
+        flowId: state.flowId!,
+        callbackUrl: `  ${code}\n`,
+      });
+      assert.equal(verifying.phase, "verifying");
+      assert.deepEqual(harness.submitted, [code]);
+      const again = yield* harness.auth.controller
+        .complete(owner, { flowId: state.flowId!, callbackUrl: code })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(again));
+      assert.deepEqual(harness.catalog(), ["previous-account-model"]);
+
+      yield* Deferred.succeed(harness.loggedIn, undefined);
+      yield* Deferred.succeed(harness.discovered, undefined);
+      const succeeded = yield* phase(harness.auth, "succeeded");
+      assert.deepEqual(harness.catalog(), ["gemini-test"]);
+      assert.isNull(succeeded.authorizationUrl);
+      assert.isNull(succeeded.expiresAt);
+      assert.deepEqual(harness.events, [
+        "login-open",
+        "login-close",
+        "process-open",
+        "session-new",
+        "catalog-published",
+        "process-close",
+      ]);
+    }),
+  );
+
+  it.effect("accepts the Antigravity page URL for this sign-in and a repeated link", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({
         authorizationUrls: [authorizationUrl, authorizationUrl],
       });
-      yield* harness.auth.controller.start(owner);
-      const waiting = yield* phase(harness.auth, "waiting");
-      assert.equal(waiting.authorizationUrl, authorizationUrl);
-
-      yield* Deferred.succeed(harness.authenticated, undefined);
-      yield* Deferred.succeed(harness.discovered, undefined);
-      yield* phase(harness.auth, "succeeded");
-    }),
-  );
-
-  it.effect("accepts a delayed duplicate after callback completion starts", () =>
-    Effect.gen(function* () {
-      const harness = yield* makeHarness();
       const state = yield* harness.auth.controller.start(owner);
       yield* phase(harness.auth, "waiting");
       yield* harness.auth.controller.complete(owner, {
         flowId: state.flowId!,
-        callbackUrl,
+        callbackUrl: pageUrl,
       });
-
       yield* harness.receiveAuthorizationUrl(authorizationUrl);
-
-      yield* Deferred.succeed(harness.authenticated, undefined);
+      assert.deepEqual(harness.submitted, [pageUrl]);
+      yield* Deferred.succeed(harness.loggedIn, undefined);
       yield* Deferred.succeed(harness.discovered, undefined);
       yield* phase(harness.auth, "succeeded");
     }),
@@ -189,38 +232,26 @@ it.layer(NodeServices.layer)("AntigravityAuth", (it) => {
     }),
   );
 
-  it.effect("keeps a remote flow private and waits for native auth and catalog discovery", () =>
+  it.effect("rejects responses for another sign-in without sending them", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();
       const state = yield* harness.auth.controller.start(owner);
-      assert.isNotNull(state.flowId);
-      const waiting = yield* phase(harness.auth, "waiting");
-      assert.equal(waiting.authorizationUrl, authorizationUrl);
-
-      const other = yield* phase(harness.auth, "waiting", otherOwner);
-      assert.isNull(other.authorizationUrl);
-      assert.isNull(other.flowId);
-      const stolen = yield* harness.auth.controller
-        .complete(otherOwner, { flowId: state.flowId!, callbackUrl })
-        .pipe(Effect.exit);
-      assert.isTrue(Exit.isFailure(stolen));
-      assert.equal(harness.forwarded(), 0);
-
-      const verifying = yield* harness.auth.controller.complete(owner, {
-        flowId: state.flowId!,
-        callbackUrl,
-      });
-      assert.equal(verifying.phase, "verifying");
-      assert.equal(harness.forwarded(), 1);
-      assert.deepEqual(harness.catalog(), ["previous-account-model"]);
-
-      yield* Deferred.succeed(harness.authenticated, undefined);
-      yield* Deferred.succeed(harness.discovered, undefined);
-      const succeeded = yield* phase(harness.auth, "succeeded");
-      assert.deepEqual(harness.catalog(), ["gemini-test"]);
-      assert.isNull(succeeded.authorizationUrl);
-      assert.isNull(succeeded.expiresAt);
-      assert.equal(harness.events.at(-1), "process-close");
+      yield* phase(harness.auth, "waiting");
+      for (const response of [
+        pageUrl.replace("test-state", "wrong-state"),
+        pageUrl.replace("antigravity.google", "example.invalid"),
+        `${pageUrl}&state=test-state`,
+        "two words",
+        "",
+      ]) {
+        const result = yield* harness.auth.controller
+          .complete(owner, { flowId: state.flowId!, callbackUrl: response })
+          .pipe(Effect.exit);
+        assert.isTrue(Exit.isFailure(result));
+      }
+      assert.deepEqual(harness.submitted, []);
+      assert.equal((yield* phase(harness.auth, "waiting")).authorizationUrl, authorizationUrl);
+      yield* harness.auth.controller.cancel(owner, state.flowId!);
     }),
   );
 
@@ -229,14 +260,18 @@ it.layer(NodeServices.layer)("AntigravityAuth", (it) => {
     () =>
       Effect.gen(function* () {
         const harness = yield* makeHarness();
-        yield* harness.auth.controller.start(owner);
+        const state = yield* harness.auth.controller.start(owner);
         yield* phase(harness.auth, "waiting");
-        yield* Deferred.succeed(harness.authenticated, undefined);
+        yield* harness.auth.controller.complete(owner, {
+          flowId: state.flowId!,
+          callbackUrl: code,
+        });
+        yield* Deferred.succeed(harness.loggedIn, undefined);
         yield* Deferred.fail(
           harness.discovered,
           new AcpErrors.AcpRequestError({
             code: -32603,
-            errorMessage: `Internal error ${callbackUrl}`,
+            errorMessage: `Internal error ${code}`,
             method: "session/new",
           }),
         );
@@ -251,91 +286,45 @@ it.layer(NodeServices.layer)("AntigravityAuth", (it) => {
       }),
   );
 
-  it.effect("does not call callback HTTP success a successful Google sign-in", () =>
+  it.effect("fails the flow when Google rejects the code after the client disconnects", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();
       const state = yield* harness.auth.controller.start(owner);
       yield* phase(harness.auth, "waiting");
-      yield* harness.auth.controller.complete(owner, { flowId: state.flowId!, callbackUrl });
-      yield* Deferred.fail(
-        harness.authenticated,
-        AcpErrors.AcpRequestError.internalError(`access_denied ${callbackUrl}`),
-      );
-      const failed = yield* phase(harness.auth, "failed");
-      assert.include(failed.message ?? "", "not approved");
-      assert.notInclude(failed.message ?? "", "test-code");
-      assert.isNull(failed.authorizationUrl);
-      assert.deepEqual(harness.catalog(), ["previous-account-model"]);
-      yield* Deferred.await(harness.closed);
-    }),
-  );
-
-  it.effect("accepts direct local or cached completion without a callback RPC", () =>
-    Effect.gen(function* () {
-      const harness = yield* makeHarness({ interactive: false });
-      yield* harness.auth.controller.start(owner);
-      yield* Deferred.succeed(harness.authenticated, undefined);
-      yield* Deferred.succeed(harness.discovered, undefined);
-      yield* phase(harness.auth, "succeeded");
-      assert.equal(harness.forwarded(), 0);
-      assert.deepEqual(harness.catalog(), ["gemini-test"]);
-    }),
-  );
-
-  it.effect("rejects mismatched callbacks without sending any HTTP request", () =>
-    Effect.gen(function* () {
-      const harness = yield* makeHarness();
-      const state = yield* harness.auth.controller.start(owner);
-      yield* phase(harness.auth, "waiting");
-      for (const invalidUrl of [
-        callbackUrl.replace("51234", "51235"),
-        callbackUrl.replace("test-state", "wrong-state"),
-        callbackUrl.replace("/?", "/other?"),
-        `${callbackUrl}&state=test-state`,
-      ]) {
-        const result = yield* harness.auth.controller
-          .complete(owner, { flowId: state.flowId!, callbackUrl: invalidUrl })
-          .pipe(Effect.exit);
-        assert.isTrue(Exit.isFailure(result));
-      }
-      assert.equal(harness.forwarded(), 0);
-      assert.equal((yield* phase(harness.auth, "waiting")).authorizationUrl, authorizationUrl);
-      yield* harness.auth.controller.cancel(owner, state.flowId!);
-    }),
-  );
-
-  it.effect("fails the flow when delivery fails after the requesting client disconnects", () =>
-    Effect.gen(function* () {
-      const deliveryGate = yield* Deferred.make<void>();
-      const harness = yield* makeHarness({
-        forwardCallback: Deferred.await(deliveryGate).pipe(
-          Effect.andThen(
-            Effect.fail(
-              new ProviderSetupError({
-                instanceId,
-                operation: "complete",
-                detail: "loopback refused",
-              }),
-            ),
-          ),
-        ),
-      });
-      const state = yield* harness.auth.controller.start(owner);
-      yield* phase(harness.auth, "waiting");
-      // The client sends the callback, then its socket drops before Google answers.
       const request = yield* harness.auth.controller
-        .complete(owner, { flowId: state.flowId!, callbackUrl })
+        .complete(owner, { flowId: state.flowId!, callbackUrl: code })
         .pipe(Effect.forkScoped);
       yield* phase(harness.auth, "verifying");
       yield* Fiber.interrupt(request);
-      yield* Deferred.succeed(deliveryGate, undefined);
+      yield* Deferred.fail(
+        harness.loggedIn,
+        new ProviderSetupError({
+          instanceId,
+          operation: "start",
+          detail: "Google did not accept the sign-in code. Start sign-in again.",
+        }),
+      );
       const failed = yield* phase(harness.auth, "failed");
-      assert.include(failed.message ?? "", "Could not deliver");
-      assert.isTrue(harness.events.includes("process-close"));
+      assert.include(failed.message ?? "", "did not accept");
+      assert.include(harness.events, "login-close");
+      assert.notInclude(harness.events, "process-open");
+      assert.deepEqual(harness.catalog(), ["previous-account-model"]);
     }),
   );
 
-  it.effect("cancel closes the owned process without forwarding a denial", () =>
+  it.effect("checks access directly when the method signs in without a Google link", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ interactive: false });
+      yield* harness.auth.controller.start(owner);
+      yield* Deferred.succeed(harness.discovered, undefined);
+      yield* phase(harness.auth, "succeeded");
+      assert.deepEqual(harness.submitted, []);
+      assert.deepEqual(harness.catalog(), ["gemini-test"]);
+      assert.notInclude(harness.events, "login-open");
+    }),
+  );
+
+  it.effect("cancel closes the login without sending a code", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();
       const state = yield* harness.auth.controller.start(owner);
@@ -347,7 +336,7 @@ it.layer(NodeServices.layer)("AntigravityAuth", (it) => {
       const cancelled = yield* harness.auth.controller.cancel(owner, state.flowId!);
       assert.equal(cancelled.phase, "cancelled");
       assert.isNull(cancelled.authorizationUrl);
-      assert.equal(harness.forwarded(), 0);
+      assert.deepEqual(harness.submitted, []);
       yield* Deferred.await(harness.closed);
       assert.deepEqual(harness.catalog(), ["previous-account-model"]);
     }),
@@ -364,10 +353,10 @@ it.layer(NodeServices.layer)("AntigravityAuth", (it) => {
       assert.isNull(failed.authorizationUrl);
       yield* Deferred.await(harness.closed);
       const late = yield* harness.auth.controller
-        .complete(owner, { flowId: state.flowId!, callbackUrl })
+        .complete(owner, { flowId: state.flowId!, callbackUrl: code })
         .pipe(Effect.exit);
       assert.isTrue(Exit.isFailure(late));
-      assert.equal(harness.forwarded(), 0);
+      assert.deepEqual(harness.submitted, []);
     }),
   );
 
@@ -382,7 +371,7 @@ it.layer(NodeServices.layer)("AntigravityAuth", (it) => {
       assert.isTrue(Exit.isFailure(competing));
       const resumed = yield* phase(harness.auth, "waiting");
       assert.equal(resumed.flowId, first.flowId);
-      assert.deepEqual(harness.events, ["process-open", "authenticate"]);
+      assert.deepEqual(harness.events, ["login-open"]);
       yield* harness.auth.controller.cancel(owner, first.flowId!);
     }),
   );

@@ -481,15 +481,15 @@ function ProviderSetupActions({
                   }}
                 >
                   <label htmlFor={`provider-callback-${instanceId}`}>
-                    If the final localhost page does not load, paste its full URL here.
+                    After you sign in, paste the code the Antigravity page shows.
                   </label>
                   <Input
                     id={`provider-callback-${instanceId}`}
                     size="sm"
-                    type="url"
+                    type="text"
                     autoComplete="off"
                     spellCheck={false}
-                    placeholder="http://127.0.0.1:..."
+                    placeholder="Authorization code"
                     value={callbackUrl}
                     maxLength={16_384}
                     disabled={actionsDisabled}
