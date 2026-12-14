@@ -7,6 +7,7 @@ import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as Encoding from "effect/Encoding";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as AcpErrors from "effect-acp/errors";
@@ -317,6 +318,39 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     );
   yield* linkAntigravityUserSkills({ profileDirectory: geminiHome, userHome, platform });
   return profile;
+});
+
+// With file token storage forced, `acp --login` keeps the Google sign-in here.
+const ANTIGRAVITY_SIGN_IN_FILE = "antigravity-oauth-token";
+const decodeSignInRefreshToken = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ token: Schema.Struct({ refresh_token: Schema.String }) })),
+);
+
+/**
+ * The profile's saved Google sign-in, from T3's sign-in, a terminal `agy acp --login`
+ * or an earlier server, or none. A new sign-in changes the value; renewing the access
+ * token, which rewrites the same file, does not.
+ */
+export const readAntigravitySavedSignIn = Effect.fn("readAntigravitySavedSignIn")(function* (
+  profileDirectory: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const content = yield* fs
+    .readFileString(
+      path.join(
+        path.resolve(profileDirectory),
+        ANTIGRAVITY_APP_DATA_DIRECTORY,
+        ANTIGRAVITY_SIGN_IN_FILE,
+      ),
+    )
+    .pipe(Effect.option);
+  return Option.map(content, (text) =>
+    Option.match(decodeSignInRefreshToken(text), {
+      onNone: () => text,
+      onSome: (signIn) => signIn.token.refresh_token,
+    }),
+  );
 });
 
 /** Applies the same subscription-only launch settings to every ACP process. */

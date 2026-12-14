@@ -17,6 +17,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
 
@@ -478,6 +479,82 @@ it.layer(testLayer)("AntigravityDriver", (it) => {
         );
         expect(yield* fs.exists(directories.runtimeTemp)).toBe(false);
         expect(yield* fs.exists(legacyRoot)).toBe(false);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "publishes the catalog of a sign-in the health check finds and reads none as signed out",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({ enabled: true });
+        const agentLaunches = () => h.launches.filter((launch) => launch.agent).length;
+        const signedOut = yield* Stream.toPull(
+          h.instance.snapshot.streamChanges.pipe(
+            Stream.filter((snapshot) => snapshot.auth.status === "unauthenticated"),
+          ),
+        );
+        yield* h.instance.snapshot.refresh;
+        yield* signedOut;
+        expect(agentLaunches()).toBe(0);
+
+        // As a terminal `agy acp --login` or an earlier server leaves it.
+        const signInFile = h.path.join(
+          h.profileDirectory,
+          "antigravity-acp",
+          "antigravity-oauth-token",
+        );
+        const writeSignIn = (accessToken: string) =>
+          h.fs.writeFileString(
+            signInFile,
+            `{"token":{"access_token":"${accessToken}","refresh_token":"fixture-refresh"}}`,
+          );
+        yield* h.fs.makeDirectory(h.path.dirname(signInFile), { recursive: true });
+        yield* writeSignIn("first");
+        const catalog = yield* Stream.toPull(
+          h.instance.snapshot.streamChanges.pipe(
+            Stream.filter((snapshot) =>
+              snapshot.models.some((model) => model.slug === "gemini-test-low"),
+            ),
+          ),
+        );
+        yield* h.instance.snapshot.refresh;
+        const [published] = yield* catalog;
+        expect(published?.auth.status).toBe("authenticated");
+        expect(agentLaunches()).toBe(1);
+
+        // The agent renewing its access token keeps the same sign-in.
+        yield* writeSignIn("renewed");
+        yield* h.instance.snapshot.refresh;
+        expect(agentLaunches()).toBe(1);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "publishes the catalog of a sign-in already saved when the server starts",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({ enabled: true });
+        const signInFile = h.path.join(
+          h.profileDirectory,
+          "antigravity-acp",
+          "antigravity-oauth-token",
+        );
+        yield* h.fs.makeDirectory(h.path.dirname(signInFile), { recursive: true });
+        yield* h.fs.writeFileString(
+          signInFile,
+          `{"token":{"access_token":"a","refresh_token":"carried-over"}}`,
+        );
+        const catalog = yield* Stream.toPull(
+          h.instance.snapshot.streamChanges.pipe(
+            Stream.filter((snapshot) =>
+              snapshot.models.some((model) => model.slug === "gemini-test-low"),
+            ),
+          ),
+        );
+        yield* h.instance.snapshot.refresh;
+        const [published] = yield* catalog;
+        expect(published?.auth.status).toBe("authenticated");
+        expect(published?.installed).toBe(true);
       }).pipe(Effect.scoped),
   );
 
