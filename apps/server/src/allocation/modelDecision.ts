@@ -21,7 +21,12 @@ import {
   type ModelRoutingRequest,
   type RoutingProfile,
 } from "@t3tools/contracts";
-import { claudePlanExcludesFable, findCatalogModel, isFable } from "@t3tools/shared/model";
+import {
+  claudePlanExcludesFable,
+  findCatalogModel,
+  isFable,
+  newestModelVersion,
+} from "@t3tools/shared/model";
 import { decideAllocation, fableGoalStandings, fableWeeklyStandings } from "./decision.ts";
 import { span } from "./runway.ts";
 
@@ -273,6 +278,58 @@ export const fableModeAccount = (policy: AllocationPolicy, account: AllocationAc
   allocationFableMode(policy, account);
 
 /**
+ * The policy and pinned model with every model named as the newest version of its family the
+ * computer's accounts offer, so a table, ladder or pin still naming an older version needs no
+ * edit when a version replaces it.
+ */
+function onNewestModels(
+  modelPolicy: ModelRoutingPolicy,
+  request: ModelRoutingRequest,
+  inventories: readonly AllocationInventory[],
+) {
+  const models = (driver: string) =>
+    inventories.flatMap((i) =>
+      i.accounts.flatMap((a) =>
+        a.environmentId === request.environmentId && a.driver === driver ? a.models : [],
+      ),
+    );
+  const newest = (driver: string) => {
+    const offered = models(driver);
+    return <P extends { readonly model: string }>(p: P): P => {
+      const model = newestModelVersion(driver, p.model, offered);
+      return model === p.model ? p : { ...p, model };
+    };
+  };
+  const table = (driver: "codex" | "claudeAgent") => {
+    const up = newest(driver);
+    return {
+      ...modelPolicy[driver],
+      cells: modelPolicy[driver].cells.map((row) =>
+        row.map((cell) => ({
+          ...up(cell),
+          ...(cell.alternatives ? { alternatives: cell.alternatives.map(up) } : {}),
+        })),
+      ),
+    };
+  };
+  const claude = newest("claudeAgent");
+  const fallback = modelFallback(modelPolicy);
+  const { override } = request;
+  return {
+    modelPolicy: {
+      ...modelPolicy,
+      codex: table("codex"),
+      claudeAgent: table("claudeAgent"),
+      ladder: modelLadder(modelPolicy).map(claude),
+      fallback: fallback && { ...fallback, below: claude(fallback.below) },
+    },
+    request: override
+      ? { ...request, override: { ...override, model: newest(override.driver)(override).model } }
+      : request,
+  };
+}
+
+/**
  * Picks account, model and effort together. The wanted model on the account furthest behind
  * its daily goal, when it fits the job inside a plan somewhere. Otherwise: wait for a limit
  * that resets within 30 minutes (45 at high stakes); else the nearest ladder rung that fits,
@@ -299,7 +356,8 @@ export function chooseProfile(input: {
   readonly authorityAvailable: boolean;
   readonly learned?: AllocationLearned | undefined;
 }): ProfileChoice {
-  const { modelPolicy, request, inventories, policy } = input;
+  const { inventories, policy } = input;
+  const { modelPolicy, request } = onNewestModels(input.modelPolicy, input.request, inventories);
   const resolved = wantedProfiles(modelPolicy, request, inventories);
   const label = (r: AllocationRequest) => profileLabel(r.driver, r.model, r.options);
   const rungLabel = (r: AllocationRequest) => {
@@ -707,7 +765,10 @@ export function modelPolicyWarnings(
   const accounts = inventories.flatMap((i) => i.accounts);
   const check = (profile: RoutingProfile, where: string, driver?: string) => {
     const offering = accounts.flatMap((a) => {
-      const model = findCatalogModel(a.models, profile.model);
+      const model = findCatalogModel(
+        a.models,
+        newestModelVersion(a.driver, profile.model, a.models),
+      );
       return model && (driver === undefined || a.driver === driver) ? [{ a, model }] : [];
     });
     if (!offering.length) warnings.add(`${where}: no connected account offers ${profile.model}.`);

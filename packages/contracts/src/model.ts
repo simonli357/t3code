@@ -151,7 +151,7 @@ const DEEPSEEK_HARNESS_DRIVER_KIND = ProviderDriverKind.make("deepseekHarness");
 const PI_DRIVER_KIND = ProviderDriverKind.make("pi");
 const OPENCODE_DRIVER_KIND = ProviderDriverKind.make("opencode");
 
-export const DEFAULT_MODEL = "gpt-6.2-astra";
+export const DEFAULT_MODEL = "gpt-6.3-astra";
 
 /**
  * Codex default-model preference, most preferred first. The provider snapshot

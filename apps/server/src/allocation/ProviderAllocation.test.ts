@@ -2168,21 +2168,21 @@ it.effect(
 
         const view = yield* client.allocation.editPolicy({
           setCells: [
-            { table: "codex", difficulty: 3, stakes: 4, model: "gpt-6.2-astra", effort: "xhigh" },
+            { table: "codex", difficulty: 3, stakes: 4, model: "gpt-6.3-astra", effort: "xhigh" },
           ],
           showTable: "codex",
         });
         expect(view.modelVersion).toBe(1);
-        expect(view.table?.[3]?.[4]).toBe("gpt-6.2-astra / xhigh");
+        expect(view.table?.[3]?.[4]).toBe("gpt-6.3-astra / xhigh");
         expect(view.table?.[3]?.[5]).toBe("gpt-6.2-sol / high");
         // Stored on the coordinator; the editing computer's own copy is untouched.
         expect((yield* authority.store.modelPolicy).codex.cells[3]![4]).toEqual({
-          model: "gpt-6.2-astra",
+          model: "gpt-6.3-astra",
           effort: "xhigh",
         });
         expect((yield* client.store.modelPolicy).version).toBe(0);
-        expect(yield* chosen(authority)).toBe("gpt-6.2-astra / xhigh");
-        expect(yield* chosen(client)).toBe("gpt-6.2-astra / xhigh");
+        expect(yield* chosen(authority)).toBe("gpt-6.3-astra / xhigh");
+        expect(yield* chosen(client)).toBe("gpt-6.3-astra / xhigh");
 
         // A new build's request reaches the coordinator with the reasons older builds require.
         const forwarded = () =>
@@ -2229,7 +2229,7 @@ it.effect(
           fallback: null,
         });
         // The table edit is still there.
-        expect(yield* chosen(authority)).toBe("gpt-6.2-astra / xhigh");
+        expect(yield* chosen(authority)).toBe("gpt-6.3-astra / xhigh");
       }).pipe(Effect.provide(Layer.fresh(caller.layer)));
     }).pipe(Effect.provide(coordinator.layer));
   },
@@ -2372,7 +2372,7 @@ it.effect(
         });
         yield* authority.allocation.editPolicy({
           setCells: [
-            { table: "codex", difficulty: 3, stakes: 4, model: "gpt-6.2-astra", effort: "xhigh" },
+            { table: "codex", difficulty: 3, stakes: 4, model: "gpt-6.3-astra", effort: "xhigh" },
           ],
         });
         // The regular read of the coordinator's settings stores them here with what it learned.
@@ -2390,7 +2390,7 @@ it.effect(
         yield* Effect.gen(function* () {
           const restarted = yield* Allocation.ProviderAllocation;
           expect(yield* preview(restarted)).toEqual({
-            chosen: "gpt-6.2-astra / xhigh",
+            chosen: "gpt-6.3-astra / xhigh",
             notes: [
               "The coordinator could not be reached: decided here with the settings and learned numbers it last sent, 7m ago.",
             ],
@@ -2659,7 +2659,7 @@ it.effect("a worker start records the server's own choice next to the one that r
     ];
     const astra = {
       driver: provider.driver,
-      model: "gpt-6.2-astra",
+      model: "gpt-6.3-astra",
       options: [{ id: "reasoningEffort", value: "xhigh" }],
     };
     // The user named the account and the model.
@@ -2670,7 +2670,7 @@ it.effect("a worker start records the server's own choice next to the one that r
     expect(pinned.state).toBe("submitted");
     expect(f.calls[0]?.modelSelection).toEqual({
       instanceId: "spare",
-      model: "gpt-6.2-astra",
+      model: "gpt-6.3-astra",
       options: astra.options,
     });
     const free = yield* assignments.start(automaticStart("free"), master);
@@ -2700,7 +2700,7 @@ it.effect("a worker start records the server's own choice next to the one that r
         recommendation: {
           at,
           assessment: { difficulty: 3, stakes: 4 },
-          model: { recommended: "gpt-6.2-sol / high", chosen: "gpt-6.2-astra / xhigh" },
+          model: { recommended: "gpt-6.2-sol / high", chosen: "gpt-6.3-astra / xhigh" },
           account: { recommended: "chosen", chosen: "spare" },
         },
         request: astra,
@@ -2717,14 +2717,14 @@ it.effect("a model-only pin takes its effort from the table", () => {
     const result = yield* assignments.start(
       automaticStart("pinned-model", {
         explicitInstanceId: provider.instanceId,
-        override: { driver: provider.driver, model: "gpt-6.2-astra" },
+        override: { driver: provider.driver, model: "gpt-6.3-astra" },
       }),
       ThreadId.make("master"),
     );
     expect(result.state).toBe("submitted");
     expect(f.calls[0]?.modelSelection).toEqual({
       instanceId: provider.instanceId,
-      model: "gpt-6.2-astra",
+      model: "gpt-6.3-astra",
       options: [{ id: "reasoningEffort", value: "high" }],
     });
   }).pipe(Effect.provide(f.layer));
