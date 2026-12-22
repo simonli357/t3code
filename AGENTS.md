@@ -1,6 +1,6 @@
 # T3 Code
 
-T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity) and serves web, desktop (Electron, bundles the server) and mobile (React Native) clients. This repository is a private fork; its maintenance workflows live in `~/t3-workflows`.
+T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity) and serves web, desktop (Electron, bundles the server) and mobile (React Native) clients. This repository is a public fork; its maintenance workflows live in `~/t3-workflows`.
 
 Never leave this repository or `~/t3-workflows` out of sync: before finishing, either discard or commit and push every local change and branch, and bring each host's checkout to the pushed commit without overwriting active work. Deploy only from pushed commits.
 
@@ -48,6 +48,7 @@ A dev server started on the copy, on its first or any later start, resumes none 
 - Conventional commit titles in plain language: `fix(web): new threads no longer spike CPU`.
 - Never open a PR unless asked. A PR body states the problem, the fix, and the model and harness; UI changes include before/after images; one concern per PR.
 - Do not commit plans, research notes or scratch files.
+- Never commit captures or pictures of live data, or the names of people, employers, customers or computers; use invented ones. `~/t3-workflows/bin/check-private.mjs` refuses them before a push.
 
 ## Documentation
 
